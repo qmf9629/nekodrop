@@ -78,7 +78,7 @@ fi
 export CARGO_HOME="${NEKODROP_CARGO_HOME:-$nekodrop_repo/.tools/cargo}"
 cargo build --release --locked --manifest-path build/linux-appleid/login/Cargo.toml
 cp build/linux-appleid/login/target/release/appleid dist/nekodrop/runtime/appleid/appleid
-"$nekodrop_ldc" -i -O2 -release -Ibuild/linux-appleid/native/provision -Ibuild/linux-appleid/native/logging \
+"$nekodrop_ldc" -i -O2 -release -link-defaultlib-shared=false -Ibuild/linux-appleid/native/provision -Ibuild/linux-appleid/native/logging \
   -od=build/linux-appleid/nativeobj -of=dist/nekodrop/runtime/appleid/anisette-linux linux/appleid/anisette.d
 chmod +x dist/nekodrop/nekodrop dist/nekodrop/radio.py
 printf '\n%s\n' 'Built dist/nekodrop. Start with: ./dist/nekodrop/nekodrop'

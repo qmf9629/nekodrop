@@ -8,6 +8,7 @@ if [[ ! -x dist/nekodrop/nekodrop-backend ]]; then
   printf '%s\n' 'Build the Linux distribution first.' >&2; exit 1
 fi
 mkdir -p build/linux-test-logs
+"$nekodrop_python" scripts/test-linux-runtime.py dist/nekodrop
 dist/nekodrop/nekodrop-backend --selftest
 "$nekodrop_python" -m unittest discover -s linux/tests -v
 export CARGO_HOME="${NEKODROP_CARGO_HOME:-$nekodrop_repo/.tools/cargo}"
