@@ -41,7 +41,7 @@ sealed class LinuxRelay(ProtocolHost host, Func<Settings> settings, SemaphoreSli
     public void Observe(string protocol, JsonObject obj)
     {
         var kind = (string?)obj["event"];
-        if (kind is "peer" or "peer_gone" or "asked" or "stored" or "lost" ||
+        if (kind is "peer" or "peer_gone" or "asked" or "answered" or "stored" or "lost" ||
             kind == "send" && (string?)obj["state"] is "sent" or "failed" or "declined" or "cancelled")
             events.Writer.TryWrite((protocol, (JsonObject)obj.DeepClone()));
     }
@@ -81,6 +81,7 @@ sealed class LinuxRelay(ProtocolHost host, Func<Settings> settings, SemaphoreSli
                         protocol, (string?)obj["peer"]);
                 break;
             case "lost": incoming.Remove(id); break;
+            case "answered" when (string?)obj["how"] != "accepted": incoming.Remove(id); break;
             case "stored":
                 if (!incoming.Remove(id, out var received)) break;
                 var activeTarget = current.RelayOn ? Relay.TargetFor(Relay.Working(Relay.Load(current.RelayRules), current),

@@ -438,6 +438,11 @@ class Window(QMainWindow):
                         if protocol == 'airdrop' and self.settings.get('AutoCopyReceivedText', False): self.media.copy_text(files)
                 if kind == "stored":
                     self.tray.showMessage(t("接收完成"), t("文件已保存到接收文件夹"), QSystemTrayIcon.Information, 5000)
+        elif kind == 'answered' and event.get('how') != 'accepted':
+            state = 'declined' if event.get('how') == 'declined' else 'cancelled'
+            terminal = dict(event, event='lost', state=state, reason=event.get('how', ''))
+            if transfer := self.transfers.get(key): transfer.update_event(terminal)
+            self.record(terminal)
         elif kind == "relay":
             detail = str(event.get("detail", ""))
             if event.get("state") == "sending":
@@ -532,6 +537,7 @@ class Window(QMainWindow):
         for i in range(row.buttons.count()):
             row.buttons.itemAt(i).widget().setEnabled(False)
         row.detail.setText(t("准备接收…" if accept else "已拒绝"))
+        if not accept: row.cancel.setEnabled(False)
 
     def add_files(self, paths):
         current = {self.files.item(i).text() for i in range(self.files.count())}
@@ -1227,6 +1233,7 @@ def main():
                     if command.get("do") == "prepare_update":
                         different = str(ROOT.resolve()) != str(Path(command.get("path", "")).resolve())
                         busy = any(row.cancel.isEnabled() for row in window.transfers.values())
+                        busy = busy or bool(window.media.jobs) or window.identity_refresh.process.state() != QProcess.NotRunning
                         busy = busy or any((isinstance(dialog, AppleIdDialog) and dialog.process.state() != QProcess.NotRunning) or
                                            (isinstance(dialog, PluginsDialog) and (dialog.task is not None or dialog.store_process.state() != QProcess.NotRunning))
                                            for dialog in window.dialogs)

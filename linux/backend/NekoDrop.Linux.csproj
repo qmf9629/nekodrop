@@ -8,6 +8,7 @@
     <AssemblyName>nekodrop-backend</AssemblyName>
     <RootNamespace>NekoDrop</RootNamespace>
     <Version>2.7.13</Version>
+    <DefineConstants>$(DefineConstants);LINUX</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../build/linux-plugins/*.cs" Link="Shared/Plugins/%(Filename)%(Extension)" />

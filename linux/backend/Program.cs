@@ -18,6 +18,12 @@ static class Program
     {
         Console.InputEncoding = Encoding.UTF8;
         Console.OutputEncoding = new UTF8Encoding(false);
+        if (args.FirstOrDefault() == "--network-info")
+        {
+            var lan = LinuxNetwork.LocalAddress();
+            Console.WriteLine(JsonSerializer.Serialize(new { address = lan?.Address, prefix = lan?.Prefix }));
+            return 0;
+        }
         if (args.FirstOrDefault() == "--read-received-text")
         {
             var line = await Console.In.ReadLineAsync();
@@ -37,6 +43,7 @@ static class Program
         {
             int result = await LocalSendCancelSelfTest.RunAsync();
             result |= LinuxReceivePolicy.SelfTest();
+            result |= LinuxNetwork.SelfTest();
             result |= XiaomiLyraProtocolSelfTest.Run();
             result |= XiaomiLyraIdentitySelfTest.Run();
             result |= await XiaomiShareSelfTest.RunAsync();

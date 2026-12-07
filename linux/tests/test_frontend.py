@@ -205,6 +205,16 @@ class DesktopIntegration(unittest.TestCase):
         self.assertEqual(list(self.work.glob('.nekodrop-photo-*')), [])
         self.assertEqual(photo.read_bytes(), b'not yet decoded')
 
+    def test_airdrop_declined_or_expired_request_leaves_no_busy_transfer(self):
+        window = self.window()
+        for index, how in enumerate(('declined', 'expired', 'left')):
+            key = 'request-' + str(index)
+            window.handle_event(dict(event='asked', protocol='airdrop', id=key, sender='iPhone', files=[]))
+            self.assertTrue(window.transfers[key].cancel.isEnabled())
+            window.handle_event(dict(event='answered', protocol='airdrop', id=key, how=how))
+            self.assertFalse(window.transfers[key].cancel.isEnabled())
+            self.assertEqual(window.history.store.entries[-1]['reason'], how)
+
     def test_history_filters_secrets_bounds_records_and_safe_open_paths(self):
         path = self.work / "history.jsonl"
         file = self.work / "saved/file.txt"

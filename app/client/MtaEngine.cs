@@ -1721,6 +1721,9 @@ public sealed class MtaEngine : IShareProtocol
 
     static string? PickLocalIpv4(string? peerHint)
     {
+#if LINUX
+        return LinuxNetwork.LocalAddress(peerHint)?.Address;
+#else
         var candidates = new List<(IPAddress Addr, IPAddress Mask, bool Prefer)>();
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
         {
@@ -1755,6 +1758,7 @@ public sealed class MtaEngine : IShareProtocol
             }
         }
         return candidates.OrderByDescending(x => x.Prefer).FirstOrDefault().Addr?.ToString();
+#endif
     }
 
     static async ValueTask<Stream> FastConnectCallback(SocketsHttpConnectionContext ctx, CancellationToken ct)

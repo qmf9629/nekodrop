@@ -30,7 +30,7 @@ sealed class ProcessProtocol(string protocol, string script, Func<Settings, bool
         lock (gate)
         {
             if (disposed) return;
-            var lan = protocol is "quickshare" or "huawei" || pluginPackage is not null ? LocalAddress() : null;
+            var lan = protocol is "quickshare" or "huawei" || pluginPackage is not null ? LinuxNetwork.LocalAddress() : null;
             var next = enabled(settings) ? JsonSerializer.Serialize(new {
                 settings.DeviceName, settings.SaveFolder, Address = lan?.Address, Prefix = lan?.Prefix,
                 PluginRevision = pluginPackage is not null ? LinuxPlugins.Revision(pluginPackage) : null,
@@ -122,6 +122,7 @@ sealed class ProcessProtocol(string protocol, string script, Func<Settings, bool
                                         case "peer_gone": peers.Remove(id); break;
                                         case "asked" or "incoming": transfers.Add(id); break;
                                         case "stored" or "lost": transfers.Remove(id); break;
+                                        case "answered" when (string?)obj["how"] != "accepted": transfers.Remove(id); break;
                                         case "send":
                                             if ((string?)obj["state"] is "sent" or "failed" or "declined" or "cancelled") transfers.Remove(id);
                                             else transfers.Add(id);
@@ -218,11 +219,4 @@ sealed class ProcessProtocol(string protocol, string script, Func<Settings, bool
     }
     public void Dispose() { lock (gate) { disposed = true; Stop(); } }
 
-    static (string Address, int Prefix)? LocalAddress() => NetworkInterface.GetAllNetworkInterfaces()
-        .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
-        .Select(n => n.GetIPProperties())
-        .Where(p => p.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork))
-        .SelectMany(p => p.UnicastAddresses)
-        .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork && !System.Net.IPAddress.IsLoopback(a.Address))
-        .Select(a => ((string Address, int Prefix)?)(a.Address.ToString(), a.PrefixLength)).FirstOrDefault();
 }

@@ -29,7 +29,9 @@ Ubuntu 24.04 的原生依赖：
 ```bash
 sudo apt install build-essential cmake git python3-venv libev-dev libpcap-dev \
   libnl-3-dev libnl-genl-3-dev libnl-route-3-dev openssl bluez iw iproute2 \
-  network-manager libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0 ldc libssl-dev zlib1g-dev libsecret-1-0 \
+  network-manager libegl1 libopengl0 libgl1 libfreetype6 libfontconfig1 libgssapi-krb5-2 \
+  libxcb-cursor0 libxkbcommon-x11-0 libxcb-icccm4 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-shape0 \
+  libwayland-client0 libwayland-cursor0 libwayland-egl1 ldc libssl-dev zlib1g-dev libsecret-1-0 \
   autoconf automake pkg-config libglib2.0-dev libslirp-dev libcap-dev libseccomp-dev bubblewrap nftables
 ```
 
@@ -57,6 +59,8 @@ NEKODROP_DOTNET=/absolute/path/to/dotnet bash scripts/build-linux.sh
 ## 先使用 LAN 协议
 
 首次仅启用 AirDrop，其他协议在窗口下方打开。未启动无线服务时，AirDrop 显示等待连接；LocalSend 等 LAN 协议可以独立使用。要与 LocalSend 客户端互传，启用 LocalSend，保持双方处于同一局域网并允许 UDP/TCP 53317。Quick Share 使用 TCP 53318 和 mDNS；华为分享使用 UDP 5684 和协商的数据连接。程序不会自动调整防火墙。
+
+多网卡时，MTA、Quick Share、华为和插件优先使用物理网卡，再按默认路由 metric 选 LAN；已知对方地址时，MTA 选择匹配对方子网的地址，避免把备用有线或 Docker 地址广播到 Wi-Fi 手机。用 nekodrop --network-info 只读查看所选 IPv4 地址和前缀。工作进程在网络变化后更新，有活动传输时推迟重启。
 
 后台保留上游的逐行 JSON 命令接口，适合无界面使用：
 
@@ -144,6 +148,10 @@ bash scripts/install-linux.sh --user
 配置和私钥使用用户专属权限。Linux 不创建 `:Zone.Identifier` 旁文件。接收文件使用 Linux 排他的原子发布，已有文件、同名目录及同时到达的同名文件均保留。
 
 ### 安装包、升级和卸载
+
+用户安装同时添加 Dolphin 的文件右键“使用 nekodrop 发送”。选择多个普通文件后直接进入同一桌面实例的待发送区；不会自动发送。卸载会移除对应菜单；其他文件管理器仍可拖放文件或使用命令行入口。
+
+Ubuntu 24.04 另有原生 .deb：在同版本 Ubuntu 中构建完整程序后运行 python3 scripts/package-deb.py，用 python3 scripts/test-deb.py dist/packages/*.deb 验证。CI 在 x86_64/arm64 生成包；原生库依赖和最低版本从实际 ELF 链接及 dpkg 文件归属计算，私有 Python 3.12 环境随包提供，安装时不联网拉取 Python 依赖。用 sudo apt install ./nekodrop_*.deb 安装。无线服务只安装，不自动启用或启动；卸载/升级会停止已有无线服务并恢复网络，保留用户数据。已在无网络 Ubuntu 容器实际验证安装、普通用户运行和卸载保留文件。
 
 构建后可生成独立的安装归档（无需源码目录）：
 
@@ -234,6 +242,6 @@ CI 在 Ubuntu x86_64/arm64 上构建并上传开发产物。两种架构均已�
 - 用 OPPO 验证 Quick Share/MTA BLE、RFCOMM、热点升级及恢复；用 iPhone 验证实际 Apple ID 登录、双向 AirDrop 及联系人模式。
 - 完善跨协议实测、插件组播/地址广播适配、完整主题视觉、剩余桌面集成和 Linux 专有翻译。插件沙箱/商店、快捷键门户和浮窗已接入，仍需更多实际插件和桌面实测。
 - 验证 Wi-Fi 与 AWDL 并发方案。现有 stock Linux 驱动路径不能直接等同于 Windows 双 MAC 固件后端。
-- 完善发行版系统包/AppImage，以及 Wayland/X11、桌面托盘、休眠恢复的实机验收。独立用户安装归档、离线 wheel、回滚和卸载已接入。
+- 完善更多发行版系统包/AppImage，以及 Wayland/X11、桌面托盘、休眠恢复的实机验收。Ubuntu 24.04 .deb、独立用户安装归档、离线 wheel、回滚和卸载已接入。
 
 本分支持续推进完整移植；自动测试通过不等同于全部手机互通或 Windows 功能完整对等。

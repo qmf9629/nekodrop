@@ -19,6 +19,7 @@ export NEKODROP_RUNTIME="$nekodrop_app_root/runtime"
 case "${1:-}" in
   --headless) shift; exec "$nekodrop_app_root/nekodrop-backend" "$@" ;;
   --selftest) exec "$nekodrop_app_root/nekodrop-backend" --selftest ;;
+  --network-info) exec "$nekodrop_app_root/nekodrop-backend" --network-info ;;
 esac
 if [[ "${1:-}" == --doctor ]]; then
   shift
