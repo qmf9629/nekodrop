@@ -29,7 +29,7 @@ Ubuntu 24.04 的原生依赖：
 ```bash
 sudo apt install build-essential cmake git python3-venv libev-dev libpcap-dev \
   libnl-3-dev libnl-genl-3-dev libnl-route-3-dev openssl bluez iw iproute2 \
-  network-manager libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0 ldc libssl-dev libsecret-1-0 \
+  network-manager libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0 ldc libssl-dev zlib1g-dev libsecret-1-0 \
   autoconf automake pkg-config libglib2.0-dev libslirp-dev libcap-dev libseccomp-dev bubblewrap nftables
 ```
 

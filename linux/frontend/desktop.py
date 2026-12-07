@@ -24,7 +24,7 @@ def autostart_enabled():
         return False
 
 
-def desktop_entry(launcher, background=False):
+def exec_path(launcher):
     program = str(Path(launcher).resolve())
     if any(c in program for c in "\n\r\x00"):
         raise ValueError("The launcher path contains a control character")
@@ -32,13 +32,24 @@ def desktop_entry(launcher, background=False):
     for char in ("\\", '"', chr(96), "$"):
         program = program.replace(char, "\\" + char)
     program = program.replace("%", "%%").replace("\\", "\\\\")
+    return f'/usr/bin/env -- "{program}"'
+
+
+def desktop_entry(launcher, background=False):
     # GIO checks the executable before expanding %% field codes. Keep the
     # executable fixed so installations in paths containing % launch too.
     arguments = "--background" if background else "%F"
     return ('[Desktop Entry]\nType=Application\nName=nekodrop\n'
-            f'Exec=/usr/bin/env -- "{program}" {arguments}\nIcon={APP_ID}\nTerminal=false\n'
+            f'Exec={exec_path(launcher)} {arguments}\nIcon={APP_ID}\nTerminal=false\n'
             + ('X-GNOME-Autostart-enabled=true\n' if background else
                'Categories=Network;FileTransfer;\nStartupNotify=true\nMimeType=application/x-nekodrop-plugin;application/x-nekodrop-theme;\n'))
+
+
+def dolphin_entry(launcher):
+    return ('[Desktop Entry]\nType=Service\nMimeType=application/octet-stream;\n'
+            'X-KDE-ServiceTypes=KonqPopupMenu/Plugin\nActions=send;\nX-KDE-Priority=TopLevel\n'
+            '[Desktop Action send]\nName=Send with nekodrop\nName[zh_CN]=使用 nekodrop 发送\n'
+            f'Icon={APP_ID}\nExec={exec_path(launcher)} %F\n')
 
 
 def set_autostart(enabled, launcher):

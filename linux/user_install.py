@@ -36,6 +36,7 @@ class Installation:
         self.desktop = self.share / 'applications' / (APP_ID + '.desktop')
         self.icon = self.share / 'icons/hicolor/256x256/apps' / (APP_ID + '.png')
         self.mime = self.share / 'mime/packages' / (APP_ID + '.xml')
+        self.dolphin = self.share / 'kio/servicemenus' / (APP_ID + '.desktop')
 
     def managed(self, target):
         if target.is_symlink():
@@ -127,12 +128,14 @@ class Installation:
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         entries = [(self.desktop, module.desktop_entry(self.target / 'nekodrop').encode()),
+                   (self.dolphin, module.dolphin_entry(self.target / 'nekodrop').encode()),
                    (self.icon, (self.target / 'nekodrop.png').read_bytes())]
         if (self.target / 'packaging/mime.xml').is_file():
             entries.append((self.mime, (self.target / 'packaging/mime.xml').read_bytes()))
         for path, content in entries:
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic(path, content)
+            if path == self.dolphin: path.chmod(0o700)
         self.refresh()
 
     def refresh(self):
@@ -192,7 +195,7 @@ class Installation:
         self.stop_desktop()
         if self.launcher.is_symlink() and self.launcher.resolve() == self.target / 'nekodrop':
             self.launcher.unlink()
-        for path in (self.desktop, self.icon, self.mime):
+        for path in (self.desktop, self.icon, self.mime, self.dolphin):
             path.unlink(missing_ok=True)
         autostart = self.config / 'autostart' / (APP_ID + '.desktop')
         if autostart.is_file() and str(self.target) in autostart.read_text():

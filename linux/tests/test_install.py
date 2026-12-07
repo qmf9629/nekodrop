@@ -46,6 +46,9 @@ class UserInstaller(unittest.TestCase):
     def test_upgrade_rollback_and_uninstall_preserve_user_data(self):
         self.install.install(self.source, Path(sys.executable))
         self.assertTrue(self.install.launcher.is_symlink())
+        self.assertIn('KonqPopupMenu/Plugin', self.install.dolphin.read_text())
+        self.assertIn('%F', self.install.dolphin.read_text())
+        self.assertEqual(self.install.dolphin.stat().st_mode & 0o777, 0o700)
         data = self.install.root / 'appleid/user-data'
         data.parent.mkdir(parents=True)
         data.write_text('preserved')
@@ -58,6 +61,7 @@ class UserInstaller(unittest.TestCase):
         self.install.uninstall()
         self.assertFalse(self.install.target.exists())
         self.assertFalse(self.install.launcher.is_symlink())
+        self.assertFalse(self.install.dolphin.exists())
         self.assertEqual(data.read_text(), 'preserved')
 
     def test_failed_startup_never_replaces_the_working_install(self):

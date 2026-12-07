@@ -239,7 +239,7 @@ class Localizer:
         for obj in [root, *root.findChildren(QAction), *root.findChildren(QWidget)]:
             if obj.property("i18n_skip"):
                 continue
-            for prop in ("text", "windowTitle", "toolTip"):
+            for prop in ("text", "windowTitle", "toolTip", "placeholderText"):
                 if prop == "text" and not isinstance(obj, (QAction, QAbstractButton, QLabel)):
                     continue
                 value = obj.property(prop)

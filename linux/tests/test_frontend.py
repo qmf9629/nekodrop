@@ -73,6 +73,7 @@ class DesktopIntegration(unittest.TestCase):
         self.until(lambda: window.settings.get("Theme") == "teal")
         self.assertEqual(window.tabs.tabText(0), "Share")
         self.assertEqual(window.devices.headerItem().text(0), "Device")
+        self.assertEqual(window.history.search.placeholderText(), 'Search history')
         self.assertEqual(window.peers["mta:test"].text(0), "设置")
         self.assertEqual(window.peers["mta:test"].text(1), "Android Share · MTA")
         self.assertEqual(self.application.palette().color(QPalette.Highlight).name(), "#0f766e")
