@@ -17,7 +17,7 @@ sys.path.insert(0, str(DIST / "frontend"))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QPalette
+from PySide6.QtGui import QImage, QPalette
 from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialogButtonBox, QLineEdit, QListWidget, QPushButton
 
 import app as frontend
@@ -147,6 +147,62 @@ class DesktopIntegration(unittest.TestCase):
         self.assertEqual(window.settings["MediaFormat"], "original")
         window.tabs.setCurrentIndex(0)
         window.grab().save(str(DIST / "linux-radar-smoke.png"))
+
+    def test_finder_grid_keeps_selection_across_views_and_sidebar_navigation(self):
+        window = self.window()
+        for index in range(14):
+            window.handle_event(dict(event='peer', protocol='localsend', id='ls:' + str(index), name='Fixture ' + str(index), kind='phone'))
+        window.configure(dict(DeviceView='grid', FinderLook=True))
+        self.until(lambda: window.settings.get('FinderLook') and len(window.grid.nodes) == 14)
+        self.assertEqual(window.device_stack.currentWidget(), window.grid)
+        self.assertTrue(window.sidebar.isVisible())
+        self.assertFalse(window.tabs.tabBar().isVisible())
+        window.grid.nodes['ls:3'].setSelected(True)
+        self.assertTrue(window.peers['ls:3'].isSelected())
+        self.assertTrue(window.radar.nodes['ls:3'].isSelected())
+        window.sidebar.setCurrentRow(2)
+        self.assertEqual(window.tabs.currentIndex(), 2)
+        window.tabs.setCurrentIndex(0)
+        window.grab().save(str(DIST / 'linux-finder-smoke.png'))
+        window.configure(dict(DeviceView='radar', FinderLook=False))
+        self.until(lambda: not window.settings.get('FinderLook'))
+        self.assertTrue(window.tabs.tabBar().isVisible())
+        self.assertTrue(window.radar.nodes['ls:3'].isSelected())
+
+    def test_received_text_clipboard_is_opt_in_and_file_copy_has_native_urls(self):
+        window = self.window()
+        file = self.work / 'text.txt'; file.write_text('AirDrop note fixture')
+        event = dict(event='stored', protocol='airdrop', id='text', folder=str(self.work), names=[file.name])
+        QApplication.clipboard().setText('unchanged')
+        window.handle_event(event)
+        self.assertEqual(QApplication.clipboard().text(), 'unchanged')
+        window.configure(dict(AutoCopyReceivedText=True))
+        self.until(lambda: window.settings.get('AutoCopyReceivedText'))
+        window.handle_event(dict(event, id='copy'))
+        self.until(lambda: QApplication.clipboard().text() == 'AirDrop note fixture')
+        window.media.copy([file])
+        self.assertEqual(QApplication.clipboard().mimeData().urls()[0].toLocalFile(), str(file))
+        image_file = self.work / 'picture.png'
+        image = QImage(24, 16, QImage.Format_RGB32); image.fill(Qt.red); image.save(str(image_file))
+        window.media.copy([image_file])
+        self.until(lambda: QApplication.clipboard().mimeData().hasImage())
+        self.assertEqual(QApplication.clipboard().image().pixelColor(5, 5).name(), '#ff0000')
+        self.assertEqual(QApplication.clipboard().mimeData().urls()[0].toLocalFile(), str(image_file))
+        window.handle_event(dict(event, protocol='localsend', id='picture', names=[image_file.name]))
+        window.history.table.setCurrentItem(window.history.table.topLevelItem(0))
+        window.tabs.setCurrentIndex(2)
+        self.until(lambda: not window.history.actions.image.pixmap().isNull())
+        window.grab().save(str(DIST / 'linux-history-smoke.png'))
+        QApplication.clipboard().clear()
+
+    def test_media_shutdown_kills_decoder_and_removes_private_staging(self):
+        window = self.window()
+        photo = self.work / 'cancel.heic'; photo.write_bytes(b'not yet decoded')
+        window.media.convert([photo])
+        self.assertEqual(len(list(self.work.glob('.nekodrop-photo-*'))), 1)
+        window.media.stop()
+        self.assertEqual(list(self.work.glob('.nekodrop-photo-*')), [])
+        self.assertEqual(photo.read_bytes(), b'not yet decoded')
 
     def test_history_filters_secrets_bounds_records_and_safe_open_paths(self):
         path = self.work / "history.jsonl"

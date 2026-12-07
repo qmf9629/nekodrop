@@ -199,6 +199,33 @@ class ProtocolIntegration(unittest.TestCase):
         settings = process.until(lambda e: e.get("event") == "settings")["settings"]
         self.assertEqual(settings["SaveFolder"], str(self.work / "received"))
 
+    def test_receive_policy_contacts_name_opt_in_and_legacy_ask_updates(self):
+        self.require_localsend_port()
+        process = self.backend(dict(LocalSendOn=True, AutoAcceptMode='contacts'))
+        offer = dict(info=dict(alias='Policy phone', fingerprint='policy-phone', deviceModel='fixture'),
+                     files=dict(first=dict(fileName='policy.txt', size=4)))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(http, 'POST', 'prepare-upload', json_body=offer)
+            request = process.until(lambda e: e.get('event') == 'asked')
+            self.assertFalse(request['auto_accept'], 'LAN senders are not verified Apple contacts')
+            process.post(dict(do='answer', id=request['id'], accept=False))
+            self.assertEqual(pending.result(timeout=10)[0], 403)
+            process.post(dict(do='set', settings=dict(AlwaysAccept=[request['sender'] + '|' + request['model']])))
+            process.until(lambda e: e.get('event') == 'settings' and bool(e['settings']['AlwaysAccept']))
+            pending = pool.submit(http, 'POST', 'prepare-upload', json_body=offer)
+            request = process.until(lambda e: e.get('event') == 'asked')
+            self.assertTrue(request['auto_accept'])
+            status, session = pending.result(timeout=10)
+            self.assertEqual(status, 200)
+        query = urlencode(dict(sessionId=session['sessionId'], fileId='first', token=session['files']['first']))
+        self.assertEqual(http('POST', 'upload?' + query, b'keep')[0], 200)
+        process.until(lambda e: e.get('event') == 'stored')
+        self.assertEqual((self.work / 'received/policy.txt').read_bytes(), b'keep')
+        for ask, mode in ((False, 'everyone'), (True, 'off')):
+            process.post(dict(do='set', settings=dict(Ask=ask)))
+            settings = process.until(lambda e: e.get('event') == 'settings' and e['settings']['Ask'] == ask)['settings']
+            self.assertEqual(settings['AutoAcceptMode'], mode)
+
     def test_relay_rules_reject_ambiguous_or_invalid_sources_without_losing_settings(self):
         process = self.backend({})
         source = "localsend\nls:source\nSource"

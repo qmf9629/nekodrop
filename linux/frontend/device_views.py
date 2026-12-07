@@ -47,6 +47,13 @@ class DeviceNode(QGraphicsObject):
         self.radar.activated.emit(self.key)
         event.accept()
 
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.radar.activated.emit(self.key)
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
     def contextMenuEvent(self, event):
         self.radar.context_requested.emit(self.key, event.screenPos())
         event.accept()
@@ -119,6 +126,30 @@ class Radar(QGraphicsView):
         self.syncing = True
         for key, item in self.nodes.items(): item.setSelected(key in keys)
         self.syncing = False
+
+
+class Grid(Radar):
+    """Responsive icon grid sharing radar's selection and file drop behavior."""
+    def sync(self, peers, selected, hub_icon=None, hub_name=None):
+        self.syncing = True
+        self.scene.clear(); self.nodes.clear()
+        for key, name, protocol, icon in peers:
+            node = DeviceNode(self, key, name, protocol, icon)
+            self.scene.addItem(node)
+            node.setSelected(key in selected)
+            self.nodes[key] = node
+        self.reflow()
+        self.syncing = False
+
+    def reflow(self):
+        columns = max(1, (self.viewport().width() - 16) // 166)
+        for index, node in enumerate(self.nodes.values()):
+            node.setPos(88 + index % columns * 166, 65 + index // columns * 128)
+        self.scene.setSceneRect(self.scene.itemsBoundingRect().adjusted(-8, -8, 8, 8))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, 'nodes'): self.reflow()
 
 
 def hub_kind(choice):

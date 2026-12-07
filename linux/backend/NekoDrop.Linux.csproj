@@ -18,6 +18,7 @@
     <Compile Include="../../app/client/MtaEngine.cs" Link="Shared/MtaEngine.cs" />
     <Compile Include="../../app/client/MtaReceiveSelfTest.cs" Link="Tests/MtaReceiveSelfTest.cs" />
     <Compile Include="../../app/client/IncomingFileName.cs" Link="Shared/IncomingFileName.cs" />
+    <Compile Include="../../app/client/ReceivedText.cs" Link="Shared/ReceivedText.cs" />
     <Compile Include="../../app/client/DownloadMarker.cs" Link="Shared/DownloadMarker.cs" />
     <Compile Include="../../app/client/FilePublication.cs" Link="Shared/FilePublication.cs" />
     <Compile Include="../../app/client/AppDataPaths.cs" Link="Shared/AppDataPaths.cs" />

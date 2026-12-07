@@ -20,14 +20,19 @@ public sealed class Settings
     public bool MtaOn { get; set; }
     public bool AirDropOn { get; set; } = true;
     public bool Ask { get; set; } = true;
+    public string AutoAcceptMode { get; set; } = "off";
+    public List<string> AlwaysAccept { get; set; } = [];
     public string Language { get; set; } = "auto";
     public string Theme { get; set; } = "";
     public bool Hotkey { get; set; }
     public string HotkeyKeys { get; set; } = "Ctrl+Alt+N";
     public bool DragFloatWindow { get; set; }
     public string DeviceView { get; set; } = "list";
+    public bool FinderLook { get; set; }
     public string HubIcon { get; set; } = "auto";
     public bool ShowTransferSpeed { get; set; } = true;
+    public bool AutoConvertHeic { get; set; } = true;
+    public bool AutoCopyReceivedText { get; set; }
     public List<string> DefaultDevices { get; set; } = [];
     public List<string> PluginsOn { get; set; } = [];
     public List<string> StoreSources { get; set; } = [];
@@ -43,8 +48,13 @@ public sealed class Settings
     static string ConfigHome => Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") is { Length: > 0 } home && Path.IsPathRooted(home)
         ? home : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config");
     public static string FilePath => Path.Combine(ConfigHome, "nekodrop", "settings.json");
-    public static Settings Load() => File.Exists(FilePath)
-        ? JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new() : new();
+    public static Settings Load()
+    {
+        var loaded = File.Exists(FilePath) ? JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new() : new();
+        if (!loaded.Ask && loaded.AutoAcceptMode == "off") loaded.AutoAcceptMode = "everyone";
+        loaded.Ask = loaded.AutoAcceptMode != "everyone";
+        return loaded;
+    }
 
     public void Validate()
     {
@@ -60,7 +70,11 @@ public sealed class Settings
             DefaultDevices.Any(t => t is null || t.Length > 1024 || t.Split('\n') is not [ { Length: > 0 }, { Length: > 0 }, { Length: > 0 } ]))
             throw new ArgumentException("Invalid desktop integration settings");
         LinuxRelay.Validate(this);
-        if (DeviceView is not ("list" or "radar") || HubIcon is not ("auto" or "desktop" or "laptop"))
+        if (AutoAcceptMode is not ("off" or "contacts" or "everyone") || AlwaysAccept is null ||
+            AlwaysAccept.Count > 100 || AlwaysAccept.Any(value => value is null || value.Length > 512 ||
+                value.Any(char.IsControl) || !value.Contains('|')))
+            throw new ArgumentException("Invalid receive confirmation settings");
+        if (DeviceView is not ("list" or "radar" or "grid") || HubIcon is not ("auto" or "desktop" or "laptop"))
             throw new ArgumentException("Invalid device presentation settings");
         if (PluginsOn is null || PluginsOn.Count > 100 || PluginsOn.Any(id => id is null ||
                 !System.Text.RegularExpressions.Regex.IsMatch(id, @"\A[a-z0-9][a-z0-9.-]{2,63}\z")))

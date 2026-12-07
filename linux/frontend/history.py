@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QHeaderView, QLineEdit,
                               QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from i18n import t
+from media import FileActions, Media
 
 FIELDS = {'time', 'event', 'state', 'protocol', 'id', 'sender', 'peer_name', 'names', 'files', 'urls', 'folder', 'reason', 'total', 'done'}
 MAX_RECORD = 256 * 1024
@@ -107,9 +108,10 @@ def paths(entry):
 
 
 class HistoryView(QWidget):
-    def __init__(self, path, parent=None):
+    def __init__(self, path, parent=None, media=None):
         super().__init__(parent)
         self.store = HistoryStore(path)
+        self.media = media or Media(self)
         layout = QVBoxLayout(self)
         self.search = QLineEdit()
         self.search.setPlaceholderText(t('搜索历史'))
@@ -121,9 +123,11 @@ class HistoryView(QWidget):
         self.table.header().setSectionResizeMode(4, QHeaderView.Stretch)
         self.table.setColumnWidth(0, 180)
         layout.addWidget(self.table, 1)
+        self.actions = FileActions(self.media)
+        layout.addWidget(self.actions)
+        self.table.currentItemChanged.connect(lambda *_: self.actions.set_files(paths(self.selected()), lambda: paths(self.selected())))
         buttons = QHBoxLayout()
-        for label, callback in (('打开文件', self.open_file), ('显示文件夹', self.reveal),
-                                ('导出历史', self.export), ('清除历史', self.clear)):
+        for label, callback in (('导出历史', self.export), ('清除历史', self.clear)):
             button = QPushButton(t(label)); button.setProperty('i18n_text', label)
             button.clicked.connect(callback); buttons.addWidget(button)
         layout.addLayout(buttons)
@@ -142,8 +146,17 @@ class HistoryView(QWidget):
         self.filter()
 
     def record(self, event):
-        self.store.add(event)
+        value = self.store.add(event)
         self.reload()
+        return value
+
+    def converted(self, source, destination):
+        source, destination = Path(source), Path(destination)
+        for entry in reversed(self.store.entries):
+            if entry.get('event') == 'stored' and entry.get('folder') == str(source.parent) and source.name in entry.get('names', []):
+                entry['names'].append(destination.name)
+                self.store.save(); self.reload()
+                break
 
     def filter(self):
         query = self.search.text().casefold()

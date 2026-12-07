@@ -18,11 +18,25 @@ static class Program
     {
         Console.InputEncoding = Encoding.UTF8;
         Console.OutputEncoding = new UTF8Encoding(false);
+        if (args.FirstOrDefault() == "--read-received-text")
+        {
+            var line = await Console.In.ReadLineAsync();
+            if (line is null || line.Length > 1024 * 1024) return 1;
+            try
+            {
+                var paths = JsonSerializer.Deserialize<string[]>(line);
+                if (paths is null || paths.Length > 1000 || paths.Any(p => !Path.IsPathRooted(p))) return 1;
+                Console.WriteLine(JsonSerializer.Serialize(new { text = ReceivedText.TryReadBatch(paths) }));
+                return 0;
+            }
+            catch (Exception e) when (e is JsonException or ArgumentException) { return 1; }
+        }
         if (args.FirstOrDefault() is "--plugin-manifest" or "--store-list" or "--store-verify")
             return await PluginCommands.Run(args[0]);
         if (args.Contains("--selftest"))
         {
             int result = await LocalSendCancelSelfTest.RunAsync();
+            result |= LinuxReceivePolicy.SelfTest();
             result |= XiaomiLyraProtocolSelfTest.Run();
             result |= XiaomiLyraIdentitySelfTest.Run();
             result |= await XiaomiShareSelfTest.RunAsync();
@@ -69,9 +83,11 @@ static class Program
         host.Event += (protocol, obj) =>
         {
             obj["protocol"] = protocol;
+            bool autoAccept = LinuxReceivePolicy.Accept(settings, protocol, obj);
+            if ((string?)obj["event"] == "asked") obj["auto_accept"] = autoAccept;
             Emit(obj);
             relay.Observe(protocol, obj);
-            if (!settings.Ask && !protocol.StartsWith("plugin:", StringComparison.Ordinal) &&
+            if (autoAccept &&
                 (string?)obj["event"] == "asked" && (string?)obj["id"] is { } id)
                 _ = Task.Run(async () => {
                     await session.WaitAsync();
@@ -144,7 +160,10 @@ static class Program
                         case "set":
                             var merged = JsonSerializer.SerializeToNode(settings)!.AsObject();
                             foreach (var entry in (command["settings"] as JsonObject) ?? []) merged[entry.Key] = entry.Value?.DeepClone();
+                            if (command["settings"] is JsonObject changed && changed.ContainsKey("Ask") && !changed.ContainsKey("AutoAcceptMode"))
+                                merged["AutoAcceptMode"] = (bool?)changed["Ask"] == false ? "everyone" : "off";
                             var candidate = merged.Deserialize<Settings>() ?? throw new JsonException("Invalid settings");
+                            candidate.Ask = candidate.AutoAcceptMode != "everyone";
                             candidate.Validate();
                             Directory.CreateDirectory(candidate.SaveFolder);
                             candidate.Save();
