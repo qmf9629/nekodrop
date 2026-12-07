@@ -145,7 +145,7 @@ class Objects(ServiceInterface):
 
 class BluezBusChanges(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        daemon = subprocess.run(['dbus-daemon', '--session', '--fork', '--print-address', '--print-pid'],
+        daemon = subprocess.run(['dbus-daemon', '--session', '--fork', '--print-address=1', '--print-pid=1'],
                                 check=True, capture_output=True, text=True)
         address, pid = daemon.stdout.strip().splitlines()
         self.daemon_pid = int(pid)
