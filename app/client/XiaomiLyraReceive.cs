@@ -371,7 +371,7 @@ internal sealed partial class XiaomiLyraClient
                         file.Hash, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Xiaomi received file hash mismatch");
             }
-            File.Move(partial, final, overwrite: false);
+            FilePublication.MoveNew(partial, final);
             return final;
         }
         catch

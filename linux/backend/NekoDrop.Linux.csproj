@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AssemblyName>nekodrop-backend</AssemblyName>
+    <RootNamespace>NekoDrop</RootNamespace>
+    <Version>2.7.13</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Compile upstream protocol code directly so upstream fixes remain shared. -->
+    <Compile Include="../../app/client/Protocols.cs" Link="Shared/Protocols.cs" />
+    <Compile Include="../../app/client/LocalSendEngine.cs" Link="Shared/LocalSendEngine.cs" />
+    <Compile Include="../../app/client/MtaEngine.cs" Link="Shared/MtaEngine.cs" />
+    <Compile Include="../../app/client/MtaReceiveSelfTest.cs" Link="Tests/MtaReceiveSelfTest.cs" />
+    <Compile Include="../../app/client/IncomingFileName.cs" Link="Shared/IncomingFileName.cs" />
+    <Compile Include="../../app/client/DownloadMarker.cs" Link="Shared/DownloadMarker.cs" />
+    <Compile Include="../../app/client/FilePublication.cs" Link="Shared/FilePublication.cs" />
+    <Compile Include="../../app/client/AppDataPaths.cs" Link="Shared/AppDataPaths.cs" />
+    <Compile Include="../../app/client/PemKey.cs" Link="Shared/PemKey.cs" />
+    <Compile Include="../../app/client/L10n.cs" Link="Shared/L10n.cs" />
+    <Compile Include="../../app/client/XiaomiShareEngine.cs" Link="Shared/XiaomiShareEngine.cs" />
+    <Compile Include="../../app/client/XiaomiLyra*.cs" Exclude="../../app/client/*SelfTest.cs;../../app/client/*Diagnostics.cs;../../app/client/*Window*.cs" Link="Shared/%(Filename)%(Extension)" />
+    <Compile Include="../../app/client/XiaomiMiExpress.cs" Link="Shared/XiaomiMiExpress.cs" />
+    <Compile Include="../../app/client/Protocols/xiaomi/Generated/*.cs" Link="Shared/Generated/%(Filename)%(Extension)" />
+    <Compile Include="../../app/client/LocalSendCancelSelfTest.cs;../../app/client/XiaomiLyraProtocolSelfTest.cs;../../app/client/XiaomiLyraIdentitySelfTest.cs;../../app/client/XiaomiShareSelfTest.cs" Link="Tests/%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../app/client/Locales/*.json" WithCulture="false" LogicalName="NekoDrop.Locales.%(Filename)%(Extension)" />
+    <PackageReference Include="Google.Protobuf" Version="3.36.2" />
+    <PackageReference Include="IPNetwork2" Version="2.6.618" />
+    <PackageReference Include="KcpSharp" Version="0.8.8" />
+    <PackageReference Include="Makaretu.Dns.Multicast" Version="0.27.0" />
+  </ItemGroup>
+</Project>

@@ -16,6 +16,8 @@ internal static class DownloadMarker
 
     public static void MarkPath(string path, string? rootFolder = null)
     {
+        // A colon is an ordinary POSIX filename character, not an NTFS stream.
+        if (!OperatingSystem.IsWindows()) return;
         if (string.IsNullOrWhiteSpace(path)) return;
         try
         {

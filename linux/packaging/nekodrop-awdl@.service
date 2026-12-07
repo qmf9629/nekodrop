@@ -1,0 +1,33 @@
+[Unit]
+Description=NekoDrop AWDL radio on %I
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+Environment=NEKODROP_MODE=dedicated
+Environment=NEKODROP_CHANNEL=149
+EnvironmentFile=-/etc/nekodrop/radio.conf
+ExecStart=/usr/bin/python3 /usr/lib/nekodrop/radio.py --interface %I --mode ${NEKODROP_MODE} --channel ${NEKODROP_CHANNEL}
+ExecStopPost=/usr/bin/python3 /usr/lib/nekodrop/radio.py --restore
+TimeoutStopSec=45
+Restart=no
+RuntimeDirectory=nekodrop
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/run/nekodrop
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,357 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""BlueZ GATT/scanning RPC for the shared MTA engine. No root or Windows APIs.
+
+All protocol cryptography and file transfer remain in app/client/MtaEngine.cs.
+This process only translates Bluetooth operations to BlueZ D-Bus and Bleak.
+"""
+import asyncio
+import base64
+import json
+import sys
+
+from bleak import BleakClient, BleakScanner
+from dbus_fast import BusType, DBusError, PropertyAccess, Variant
+from dbus_fast.aio import MessageBus
+from dbus_fast.service import ServiceInterface, dbus_property, method
+
+ROOT = "/org/nekodrop/mta"
+SERVICE = "org.bluez.GattService1"
+CHARACTERISTIC = "org.bluez.GattCharacteristic1"
+ADVERTISEMENT = "org.bluez.LEAdvertisement1"
+
+
+def emit(**data):
+    print(json.dumps(data, ensure_ascii=False), flush=True)
+
+
+class Service(ServiceInterface):
+    def __init__(self, uuid):
+        super().__init__(SERVICE)
+        self.uuid = uuid
+        self.path = ROOT + "/service_" + uuid.replace("-", "")
+        self.chars = []
+
+    @dbus_property(access=PropertyAccess.READ)
+    def UUID(self) -> "s":
+        return self.uuid
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Primary(self) -> "b":
+        return True
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Includes(self) -> "ao":
+        return []
+
+    def properties(self):
+        return {"UUID": Variant("s", self.uuid), "Primary": Variant("b", True), "Includes": Variant("ao", [])}
+
+
+class Characteristic(ServiceInterface):
+    def __init__(self, owner, service, uuid, flags):
+        super().__init__(CHARACTERISTIC)
+        self.owner, self.service, self.uuid, self.flags = owner, service, uuid, flags
+        self.path = service.path + "/char_" + uuid.replace("-", "")
+        self.value = b""
+        self.notifying = False
+
+    @dbus_property(access=PropertyAccess.READ)
+    def UUID(self) -> "s":
+        return self.uuid
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Service(self) -> "o":
+        return self.service.path
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Flags(self) -> "as":
+        return self.flags
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Value(self) -> "ay":
+        return self.value
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Notifying(self) -> "b":
+        return self.notifying
+
+    @method()
+    async def ReadValue(self, options: "a{sv}") -> "ay":
+        reply = await self.owner.request("read", self.uuid, offset=options.get("offset", Variant("q", 0)).value)
+        if reply.get("error"):
+            raise DBusError("org.bluez.Error.InvalidOffset", "Invalid read offset")
+        return base64.b64decode(reply.get("value", ""), validate=True)
+
+    @method()
+    async def WriteValue(self, value: "ay", options: "a{sv}"):
+        await self.owner.request("write", self.uuid, value=base64.b64encode(value).decode(),
+                                 response=options.get("type", Variant("s", "request")).value != "command")
+
+    @method()
+    def StartNotify(self):
+        self.notifying = True
+        self.emit_properties_changed({"Notifying": True})
+        emit(event="subscribed", uuid=self.uuid, on=True)
+
+    @method()
+    def StopNotify(self):
+        self.notifying = False
+        self.emit_properties_changed({"Notifying": False})
+        emit(event="subscribed", uuid=self.uuid, on=False)
+
+    def properties(self):
+        return {"UUID": Variant("s", self.uuid), "Service": Variant("o", self.service.path),
+                "Flags": Variant("as", self.flags), "Value": Variant("ay", self.value),
+                "Notifying": Variant("b", self.notifying)}
+
+
+class Application(ServiceInterface):
+    def __init__(self, owner):
+        super().__init__("org.freedesktop.DBus.ObjectManager")
+        self.owner = owner
+
+    @method()
+    def GetManagedObjects(self) -> "a{oa{sa{sv}}}":
+        result = {}
+        for service in self.owner.services.values():
+            result[service.path] = {SERVICE: service.properties()}
+            for char in service.chars:
+                result[char.path] = {CHARACTERISTIC: char.properties()}
+        return result
+
+
+class Advertisement(ServiceInterface):
+    def __init__(self, uuid):
+        super().__init__(ADVERTISEMENT)
+        self.uuid = uuid
+        self.path = ROOT + "/advertisement"
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Type(self) -> "s":
+        return "peripheral"
+
+    @dbus_property(access=PropertyAccess.READ)
+    def ServiceUUIDs(self) -> "as":
+        return [self.uuid]
+
+    @method()
+    def Release(self):
+        pass
+
+
+class Worker:
+    def __init__(self):
+        self.bus = None
+        self.adapter = None
+        self.interfaces = {}
+        self.services, self.clients, self.devices = {}, {}, {}
+        self.watchers = set()
+        self.active_services = set()
+        self.scanner = None
+        self.advertisement = None
+        self.application = Application(self)
+        self.registered = False
+        self.requests = {}
+        self.sequence = 0
+        self.setup_lock = asyncio.Lock()
+        self.scan_lock = asyncio.Lock()
+        self.gatt_lock = asyncio.Lock()
+        self.client_locks = {}
+
+    async def setup(self):
+        async with self.setup_lock:
+            if self.bus is not None:
+                return
+            bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+            try:
+                info = await bus.introspect("org.bluez", "/")
+                obj = bus.get_proxy_object("org.bluez", "/", info)
+                objects = await obj.get_interface("org.freedesktop.DBus.ObjectManager").call_get_managed_objects()
+                for path, interfaces in objects.items():
+                    if "org.bluez.Adapter1" in interfaces and interfaces["org.bluez.Adapter1"].get("Powered", Variant("b", False)).value:
+                        self.adapter, self.interfaces = path, interfaces
+                        break
+                if self.adapter is None:
+                    raise RuntimeError("No powered Bluetooth adapter; enable Bluetooth in system settings")
+                info = await bus.introspect("org.bluez", self.adapter)
+                self.proxy = bus.get_proxy_object("org.bluez", self.adapter, info)
+                self.bus = bus
+            except BaseException:
+                bus.disconnect()
+                raise
+
+    async def request(self, event, uuid, **fields):
+        self.sequence += 1
+        key = self.sequence
+        future = asyncio.get_running_loop().create_future()
+        self.requests[key] = future
+        emit(event=event, uuid=uuid, request=key, **fields)
+        try:
+            return await asyncio.wait_for(future, 20)
+        finally:
+            self.requests.pop(key, None)
+
+    def found(self, device, adv):
+        self.devices[device.address] = device
+        emit(event="advertisement", address=device.address, name=adv.local_name or "", rssi=adv.rssi,
+             uuids=adv.service_uuids,
+             service_data={k: base64.b64encode(v).decode() for k, v in adv.service_data.items()},
+             manufacturer_data={str(k): base64.b64encode(v).decode() for k, v in adv.manufacturer_data.items()})
+
+    async def dispatch(self, command):
+        op = command["method"]
+        if op == "request_response":
+            future = self.requests.get(command["request"])
+            if future is not None and not future.done():
+                future.set_result(command)
+            return {}
+        await self.setup()
+        if op == "adapter":
+            props = self.interfaces.get("org.bluez.LEAdvertisingManager1", {})
+            return {"available": True, "peripheral": bool(props),
+                    "extended": "secondary-channel" in props.get("SupportedIncludes", Variant("as", [])).value}
+        if op in ("scan_start", "scan_stop"):
+            async with self.scan_lock:
+                if op == "scan_start":
+                    self.watchers.add(command["watcher"])
+                    if self.scanner is None:
+                        scanner = BleakScanner(self.found, adapter=self.adapter.rsplit("/", 1)[-1])
+                        try:
+                            await scanner.start()
+                            self.scanner = scanner
+                        except BaseException:
+                            self.watchers.discard(command["watcher"])
+                            raise
+                else:
+                    self.watchers.discard(command["watcher"])
+                    if not self.watchers and self.scanner is not None:
+                        await self.scanner.stop()
+                        self.scanner = None
+            return {}
+        if op in ("connect", "disconnect", "services", "read", "write"):
+            address = command["address"]
+            async with self.client_locks.setdefault(address, asyncio.Lock()):
+                if op == "connect":
+                    client = self.clients.get(address)
+                    if client is None or not client.is_connected:
+                        client = BleakClient(self.devices.get(address, address), timeout=20)
+                        await client.connect()
+                        self.clients[address] = client
+                    device = self.devices.get(address)
+                    return {"name": device.name or "" if device else ""}
+                client = self.clients[address]
+                if op == "disconnect":
+                    await client.disconnect()
+                    self.clients.pop(address, None)
+                elif op == "services":
+                    return {"services": [{"uuid": s.uuid, "chars": [{"uuid": c.uuid, "properties": ",".join(c.properties)}
+                            for c in s.characteristics]} for s in client.services]}
+                elif op == "read":
+                    return {"value": base64.b64encode(await client.read_gatt_char(command["uuid"])).decode()}
+                elif op == "write":
+                    await client.write_gatt_char(command["uuid"], base64.b64decode(command["value"], validate=True),
+                                                 response=command.get("response", True))
+                return {}
+        async with self.gatt_lock:
+            if op == "create_service":
+                if self.registered:
+                    raise RuntimeError("Stop the GATT application before replacing its services")
+                self.services[command["uuid"]] = Service(command["uuid"])
+            elif op == "create_characteristic":
+                service = self.services[command["service"]]
+                service.chars.append(Characteristic(self, service, command["uuid"], command["flags"]))
+            elif op == "advertise":
+                if not self.registered:
+                    self.bus.export(ROOT, self.application)
+                    for service in self.services.values():
+                        self.bus.export(service.path, service)
+                        for char in service.chars:
+                            self.bus.export(char.path, char)
+                    try:
+                        await self.proxy.get_interface("org.bluez.GattManager1").call_register_application(ROOT, {})
+                        self.registered = True
+                    except BaseException:
+                        self.unexport()
+                        raise
+                self.active_services.add(command["uuid"])
+                if command.get("discoverable") and self.advertisement is None:
+                    adv = Advertisement(command["uuid"])
+                    self.bus.export(adv.path, adv)
+                    try:
+                        await self.proxy.get_interface("org.bluez.LEAdvertisingManager1").call_register_advertisement(adv.path, {})
+                        self.advertisement = adv
+                    except BaseException:
+                        self.bus.unexport(adv.path)
+                        self.active_services.discard(command["uuid"])
+                        raise
+            elif op == "stop_service":
+                self.active_services.discard(command["uuid"])
+                if self.advertisement is not None and self.advertisement.uuid == command["uuid"]:
+                    try:
+                        await self.proxy.get_interface("org.bluez.LEAdvertisingManager1").call_unregister_advertisement(self.advertisement.path)
+                    finally:
+                        self.bus.unexport(self.advertisement.path)
+                        self.advertisement = None
+                if not self.active_services and self.registered:
+                    try:
+                        await self.proxy.get_interface("org.bluez.GattManager1").call_unregister_application(ROOT)
+                    finally:
+                        self.registered = False
+                        self.unexport()
+                        self.services.clear()
+            elif op == "notify":
+                char = next(c for s in self.services.values() for c in s.chars if c.uuid == command["uuid"])
+                char.value = base64.b64decode(command["value"], validate=True)
+                if char.notifying:
+                    char.emit_properties_changed({"Value": char.value})
+            else:
+                raise ValueError("Unknown BlueZ operation: " + op)
+            return {}
+
+    def unexport(self):
+        self.bus.unexport(ROOT)
+        for service in self.services.values():
+            self.bus.unexport(service.path)
+            for char in service.chars:
+                self.bus.unexport(char.path)
+
+    async def close(self):
+        if self.scanner is not None:
+            await self.scanner.stop()
+        for client in self.clients.values():
+            await client.disconnect()
+        if self.bus is not None:
+            self.bus.disconnect()  # BlueZ removes registrations when this connection closes.
+
+
+async def main():
+    worker = Worker()
+    active = set()
+
+    async def run(command):
+        try:
+            result = await worker.dispatch(command)
+            emit(id=command["id"], **result)
+        except Exception as error:
+            emit(id=command.get("id"), error=f"{type(error).__name__}: {error}")
+
+    try:
+        while line := await asyncio.to_thread(sys.stdin.readline):
+            try:
+                if len(line) > 1024 * 1024:
+                    raise ValueError("Oversized Bluetooth command")
+                command = json.loads(line)
+                task = asyncio.create_task(run(command))
+                active.add(task)
+                task.add_done_callback(active.discard)
+            except (ValueError, TypeError) as error:
+                emit(error=str(error))
+    finally:
+        for task in list(active):
+            task.cancel()
+        await asyncio.gather(*active, return_exceptions=True)
+        await worker.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

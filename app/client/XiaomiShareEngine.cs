@@ -689,10 +689,11 @@ public sealed class XiaomiShareEngine : IBridgeEngine
             ct.ThrowIfCancellationRequested();
             try
             {
-                File.Move(part, Path.Combine(folder, candidate), overwrite: false);
+                FilePublication.MoveNew(part, Path.Combine(folder, candidate));
                 return candidate;
             }
-            catch (IOException e) when (e.HResult is unchecked((int)0x80070050) or unchecked((int)0x800700B7))
+            catch (IOException e) when (e.HResult is unchecked((int)0x80070050) or unchecked((int)0x800700B7) or 17 ||
+                (!OperatingSystem.IsWindows() && Directory.Exists(Path.Combine(folder, candidate))))
             {
                 candidate = suffix < 10000
                     ? $"{stem} ({suffix}){extension}"

@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Run patched OWL with Linux mac80211/nl80211 and restore Wi-Fi on exit.
+
+The desktop never runs as root. This small, separately installed system service
+owns only its monitor interface and the NetworkManager state it changed.
+"""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+
+STATE = Path("/run/nekodrop/radio-state.json")
+MONITOR = "ndmon0"
+MARKER = "nekodrop-awdl-monitor"
+
+
+def run(*args, check=True):
+    return subprocess.run(args, check=check, text=True, capture_output=True, timeout=30)
+
+
+def interface(value):
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,15}", value):
+        raise argparse.ArgumentTypeError("Invalid Linux interface name")
+    return value
+
+
+def phy_for(name):
+    target = Path("/sys/class/net") / name / "phy80211"
+    if not target.exists():
+        raise RuntimeError(f"{name} is not an nl80211 wireless interface")
+    return target.resolve().name
+
+
+def write_state(state):
+    STATE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary = STATE.with_suffix(".tmp")
+    with temporary.open("w") as stream:
+        json.dump(state, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(STATE)
+
+
+def restore(state=None):
+    if state is None:
+        if not STATE.exists():
+            return
+        state = json.loads(STATE.read_text())
+    parent = interface(state["interface"])
+    monitor = interface(state.get("monitor", MONITOR))
+    alias = Path("/sys/class/net") / monitor / "ifalias"
+    failures = []
+    if alias.exists() and alias.read_text().strip() == MARKER:
+        result = run("iw", "dev", monitor, "del", check=False)
+        if result.returncode:
+            failures.append(result.stderr.strip())
+    if state.get("nm_changed"):
+        if not (Path("/sys/class/net") / parent).exists() or phy_for(parent) != state["phy"]:
+            failures.append("Original wireless adapter is missing; NetworkManager restoration deferred")
+        else:
+            result = run("nmcli", "device", "set", parent, "managed", "yes", check=False)
+            if result.returncode:
+                failures.append(result.stderr.strip())
+            connection = state.get("connection", "")
+            if connection and re.fullmatch(r"[a-fA-F0-9-]{36}", connection):
+                result = run("nmcli", "--wait", "20", "connection", "up", "uuid", connection, "ifname", parent, check=False)
+                if result.returncode:
+                    failures.append(result.stderr.strip())
+    if failures:
+        raise RuntimeError("; ".join(failures))
+    STATE.unlink(missing_ok=True)
+
+
+def doctor():
+    cards = []
+    for entry in Path("/sys/class/net").iterdir():
+        if (entry / "phy80211").exists():
+            device = (entry / "device").resolve()
+            driver = device / "driver"
+            cards.append({"interface": entry.name, "phy": (entry / "phy80211").resolve().name,
+                          "driver": driver.resolve().name if driver.exists() else None})
+    return {"platform": sys.platform, "uid": os.geteuid(), "wireless": cards,
+            "tools": {name: shutil.which(name) for name in ("iw", "ip", "nmcli", "openssl", "systemctl")},
+            "tun": Path("/dev/net/tun").exists(), "awdl0": Path("/sys/class/net/awdl0").exists(),
+            "recovery_pending": STATE.exists(),
+            "modes": ["dedicated", "on-demand"],
+            "note": "On-demand pauses Wi-Fi until the service stops. Linux concurrent Wi-Fi/AWDL is not yet validated."}
+
+
+def serve(args):
+    if not args.interface:
+        raise RuntimeError("Select the wireless interface explicitly with --interface")
+    parent = interface(args.interface)
+    phy = phy_for(parent)
+    if (Path("/sys/class/net") / MONITOR).exists():
+        raise RuntimeError(f"{MONITOR} already exists; refusing to take over an existing interface")
+    if Path("/sys/class/net/awdl0").exists():
+        raise RuntimeError("awdl0 already exists; stop the other AWDL daemon first")
+    owl = Path(args.owl).resolve()
+    if not owl.is_file() or not os.access(owl, os.X_OK):
+        raise RuntimeError("Patched OWL executable was not found: " + str(owl))
+    connected = "Connected to " in run("iw", "dev", parent, "link").stdout
+    if args.mode == "dedicated" and connected:
+        raise RuntimeError("The selected adapter is connected to Wi-Fi; use explicit --mode on-demand to pause and restore it")
+    state = {"interface": parent, "phy": phy, "monitor": MONITOR, "nm_changed": False, "connection": ""}
+    if args.mode == "on-demand":
+        if not shutil.which("nmcli"):
+            raise RuntimeError("On-demand recovery currently requires NetworkManager (nmcli)")
+        managed = run("nmcli", "-g", "GENERAL.NM-MANAGED", "device", "show", parent).stdout.strip()
+        if managed != "yes":
+            raise RuntimeError("On-demand requires a NetworkManager-managed adapter")
+        state["connection"] = run("nmcli", "-g", "GENERAL.CON-UUID", "device", "show", parent).stdout.strip()
+    write_state(state)
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda *_: stop.set())
+    process = None
+    try:
+        if args.mode == "on-demand":
+            # Record intent before the first mutation so ExecStopPost can recover after a crash.
+            state["nm_changed"] = True
+            write_state(state)
+            if connected:
+                run("nmcli", "--wait", "15", "device", "disconnect", parent)
+            run("nmcli", "device", "set", parent, "managed", "no")
+        run("iw", "phy", phy, "interface", "add", MONITOR, "type", "monitor")
+        run("ip", "link", "set", "dev", MONITOR, "alias", MARKER)
+        print(f"Starting AWDL on {parent} ({args.mode}), channel {args.channel}", flush=True)
+        # OWL sets NL80211_MNTR_FLAG_ACTIVE itself: passive monitor mode does
+        # not acknowledge peer unicast frames and cannot carry reliable TCP.
+        process = subprocess.Popen([str(owl), "-i", MONITOR, "-h", "awdl0", "-c", str(args.channel)])
+        while not stop.wait(0.5):
+            if process.poll() is not None:
+                raise RuntimeError(f"OWL exited with code {process.returncode}")
+    finally:
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        restore(state)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--doctor", action="store_true", help="Read-only hardware and dependency report")
+    parser.add_argument("--restore", action="store_true", help="Recover only state previously changed by this service")
+    parser.add_argument("--interface", type=interface)
+    parser.add_argument("--mode", choices=("dedicated", "on-demand"), default="dedicated")
+    parser.add_argument("--channel", type=int, choices=(6, 44, 149), default=149)
+    parser.add_argument("--owl", default=str(Path(__file__).resolve().parent / "owl"))
+    args = parser.parse_args()
+    if args.doctor:
+        print(json.dumps(doctor(), indent=2))
+        return 0
+    if os.geteuid() != 0:
+        parser.error("AWDL radio setup needs root; run --doctor without privileges, or use the systemd service")
+    os.umask(0o077)
+    STATE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (STATE.parent / "radio.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if args.restore:
+            restore()
+        else:
+            if STATE.exists():
+                restore()
+            serve(args)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        print(f"nekodrop-awdl: {error}", file=sys.stderr)
+        raise SystemExit(1)

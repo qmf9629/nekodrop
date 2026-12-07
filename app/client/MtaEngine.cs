@@ -16,10 +16,14 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+#if WINDOWS
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
 using Windows.Storage.Streams;
+#else
+using NekoDrop.LinuxBluetooth;
+#endif
 
 namespace NekoDrop;
 
@@ -1849,12 +1853,13 @@ public sealed class MtaEngine : IShareProtocol
             ct.ThrowIfCancellationRequested();
             try
             {
-                File.Move(part, Path.Combine(dir, candidate), overwrite: false);
+                FilePublication.MoveNew(part, Path.Combine(dir, candidate));
                 return candidate;
             }
-            // ERROR_FILE_EXISTS / ERROR_ALREADY_EXISTS. Another transfer can
+            // ERROR_FILE_EXISTS / ERROR_ALREADY_EXISTS or POSIX EEXIST. Another transfer can
             // acquire the name between attempts. Other errors fail this entry.
-            catch (IOException e) when (e.HResult is unchecked((int)0x80070050) or unchecked((int)0x800700B7))
+            catch (IOException e) when (e.HResult is unchecked((int)0x80070050) or unchecked((int)0x800700B7) or 17 ||
+                (!OperatingSystem.IsWindows() && Directory.Exists(Path.Combine(dir, candidate))))
             {
                 candidate = suffix < 10000 ? $"{stem} ({suffix}){ext}" : $"{stem}_{Guid.NewGuid():N}{ext}";
             }

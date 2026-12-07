@@ -3,7 +3,9 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+#if WINDOWS
 using System.Windows.Markup;
+#endif
 
 namespace NekoDrop;
 
@@ -945,6 +947,7 @@ public static class L
 }
 
 /// <summary>{local:T key} in XAML.</summary>
+#if WINDOWS
 [MarkupExtensionReturnType(typeof(string))]
 public sealed class TExtension(string key) : MarkupExtension
 {
@@ -952,3 +955,4 @@ public sealed class TExtension(string key) : MarkupExtension
     public string Key { get; set; } = key;
     public override object ProvideValue(IServiceProvider serviceProvider) => L.T(Key);
 }
+#endif

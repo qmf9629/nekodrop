@@ -4,6 +4,8 @@
 
 <h1 align="center">nekodrop</h1>
 
+> **Linux 移植分支（实验性）**：本 fork 以 [zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop) 为上游，Linux 开发见 **[Linux 构建、运行及移植状态](docs/LINUX.md)**。当前已有原生 Qt 客户端、共享协议后台、BlueZ 适配和 Linux AWDL 服务；尚未完成与 Windows 版的全部功能对等和实机互传验收。下文为上游 Windows 版说明，其网卡兼容性和 Wi-Fi 并发承诺不适用于 Linux 分支。
+
 <p align="center">
   <b>用笔记本自带无线网卡在 Windows 上原生收发 AirDrop，Wi-Fi 照常上网；<br>同时打通安卓互传联盟、小米互传、Google Quick Share、华为分享、LocalSend 与跨生态规则中继。</b><br>
   不需要 USB 网卡，不需要关闭安全启动，不需要 Linux 虚拟机，也不需要 Mac。
