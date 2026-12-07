@@ -29,11 +29,12 @@ def network_info():
 def network_policy(permissions, hosts, subnets):
     lan = bool(set(permissions) & {'lan', 'send-files', 'receive-files'})
     internet = 'internet' in permissions
+    inbound = 'ip saddr { ' + ', '.join(subnets) + ' } accept' if lan and subnets else ''
     lines = ['table inet nekodrop {',
              'chain input { type filter hook input priority 0; policy drop;',
              'iifname lo accept', 'ct state established,related accept',
-             # slirp forwards are installed only for declared ports on the LAN IP.
-             'ip saddr 10.0.2.2 accept' if lan else '', '}',
+             # slirp preserves remote IPv4 source addresses for forwarded ports.
+             inbound, '}',
              'chain output { type filter hook output priority 0; policy drop;',
              'oifname lo accept', 'ct state established,related accept']
     if hosts:
@@ -80,7 +81,7 @@ class Sandbox:
         os.mkfifo(control / 'go', 0o600)
         self.control = control
         args = [shutil.which('bwrap'), '--die-with-parent', '--new-session', '--unshare-all', '--unshare-user',
-                '--uid', '0', '--gid', '0', '--cap-drop', 'ALL', '--cap-add', 'CAP_SETPCAP',
+                '--uid', '0', '--gid', '0', '--cap-drop', 'ALL', '--cap-add', 'CAP_SETPCAP', '--cap-add', 'CAP_NET_ADMIN',
                 '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'HOME', '/home/plugin',
                 '--setenv', 'LANG', 'C.UTF-8', '--setenv', 'PYTHONIOENCODING', 'utf-8',
                 '--ro-bind', '/usr', '/usr', '--proc', '/proc', '--dev', '/dev',
@@ -109,7 +110,7 @@ class Sandbox:
         for index, folder in enumerate(folders):
             args += ['--bind', str(folder), '/folders/' + str(index)]
         if self.networked:
-            args += ['--cap-add', 'CAP_NET_ADMIN', '--cap-add', 'CAP_NET_RAW']
+            args += ['--cap-add', 'CAP_NET_RAW']
         read_info, write_info = os.pipe()
         self.info_fd = read_info
         args += ['--info-fd', str(write_info), '/usr/bin/python3', '-I', '-S', '/setup.py']
@@ -153,7 +154,11 @@ class Sandbox:
                     os.close(ready_w); os.close(exit_r)
                 try:
                     if not select.select([ready_r], [], [], 10)[0] or os.read(ready_r, 1) != b'1':
-                        raise RuntimeError('Could not initialize isolated plugin network')
+                        try:
+                            _, error = self.network.communicate(timeout=2)
+                        except subprocess.TimeoutExpired:
+                            error = b'network helper did not become ready'
+                        raise RuntimeError('Could not initialize isolated plugin network: ' + error.decode(errors='replace')[:2000])
                 finally:
                     os.close(ready_r)
                 rules = manifest.get('Firewall', [])

@@ -249,6 +249,32 @@ print(json.dumps(dict(connect=result,vsock=vsock)),flush=True)'''.replace('HOSTS
         time.sleep(.15)
         self.assertEqual(heartbeat.stat().st_size, size)
 
+    def test_declared_tcp_port_forwards_only_to_isolated_listener(self):
+        hosts, subnets = isolation.network_info()
+        host = next((ip for ip in hosts if not ip.startswith('127.')), None)
+        if not host:
+            self.skipTest('No host LAN address')
+        with socket.socket() as reserve:
+            reserve.bind((host, 0)); port = reserve.getsockname()[1]
+        root = self.root / 'forward'
+        root.mkdir()
+        for name in ('package', 'data', 'receive', 'send'):
+            (root / name).mkdir()
+        manifest = dict(Api=2, Permissions=['lan'], Firewall=[dict(Item1='tcp', Item2=str(port))])
+        script = ('import socket; s=socket.socket();s.bind(("0.0.0.0",' + str(port) + '));'
+                  's.listen();print("ready",flush=True); c,a=s.accept();c.sendall(b"isolated listener")')
+        sandbox = isolation.Sandbox(root, manifest, root / 'package', root / 'data', root / 'receive', root / 'send', [],
+                                    ['/usr/bin/python3', '-I', '-c', script], host)
+        try:
+            self.assertEqual(sandbox.process.stdout.readline().strip(), 'ready')
+            with socket.create_connection((host, port), timeout=3) as connection:
+                self.assertEqual(connection.recv(64), b'isolated listener')
+            policy = (root / 'policy/network.nft').read_text()
+            self.assertIn('ip saddr { ' + ', '.join(subnets) + ' } accept', policy)
+            self.assertNotIn('ip saddr 10.0.2.2 accept', policy)
+        finally:
+            sandbox.close()
+
     def test_real_plugin_roundtrip_requires_answer_even_when_ask_is_off(self):
         if isolation.requirements():
             self.skipTest('Missing sandbox dependencies')
