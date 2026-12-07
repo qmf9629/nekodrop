@@ -67,7 +67,9 @@ class Installation:
                 return
             if not reply or not json.loads(reply).get('ready'):
                 raise RuntimeError('Close nekodrop after its transfers finish, then run the installer again')
-        deadline = time.monotonic() + 8
+        # The desktop first restores the optional proxy controller (up to ten
+        # seconds), then finishes its ordinary protocol shutdown.
+        deadline = time.monotonic() + 25
         while path.exists() and time.monotonic() < deadline:
             with socket.socket(socket.AF_UNIX) as probe:
                 try:
