@@ -15,7 +15,9 @@ source = source.replace(old, 'if (type == "exe" && file.EndsWith(".exe", StringC
 source = source.replace('entry.program must be an .exe file', 'entry.program must be a Linux ELF executable')
 source = source.replace('if (o["entry"] is JsonObject entry)\n        {',
                         'if (o["entry"] is JsonObject platformEntry)\n        {\n            var entry = platformEntry["linux"] as JsonObject ?? platformEntry;')
-source = source.replace("file.Replace('/', '\\')", "file.Replace('\\', '/')")
+entry_path = r"file.Replace('/', '\\')"
+assert entry_path in source
+source = source.replace(entry_path, r"file.Replace('\\', '/')")
 (target / 'PluginManifest.cs').write_text(source)
 catalog = (ROOT / 'app/client/StoreCatalog.cs').read_text()
 # Keep catalog signature validation and parsing shared. Bound response bodies
