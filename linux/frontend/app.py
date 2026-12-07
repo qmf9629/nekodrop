@@ -27,6 +27,7 @@ from desktop_widgets import DropWindow, Shortcuts, default_target, match_default
 from i18n import LANGUAGES, localizer, t
 from themes import Themes, ThemeSurface, themes_home
 from theme_pack import read_pack
+from plugins import PluginsDialog
 
 ROOT = Path(__file__).resolve().parent.parent
 PROTOCOLS = {
@@ -399,6 +400,25 @@ class Window(QMainWindow):
                 self.protocol_checks[protocol].setToolTip(event.get("detail", ""))
             if not event.get("ready", event.get("running", True)):
                 self.log.append(html.escape(protocol + ": " + event.get("detail", "")))
+        elif kind == "plugin_call" and protocol == "plugin:" + str(event.get("plugin")):
+            accepted = False
+            args = event.get("args", {})
+            name = str(event.get("name", event["plugin"]))
+            if event.get("call") == "notify":
+                self.tray.showMessage(name + " · " + args.get("title", ""), args.get("text", ""), QSystemTrayIcon.Information, 5000)
+                accepted = True
+            elif event.get("call") == "clipboard":
+                QApplication.clipboard().setText(args.get("text", ""))
+                self.status.setText(t("插件已写入剪贴板：{0}", name))
+                accepted = True
+            elif event.get("call") == "open_url":
+                box = QMessageBox(QMessageBox.Question, t("插件请求打开网页"),
+                                  name + "\n" + args.get("url", ""), QMessageBox.Yes | QMessageBox.No, self)
+                box.setTextFormat(Qt.PlainText)
+                box.setDefaultButton(QMessageBox.No)
+                if box.exec() == QMessageBox.Yes:
+                    accepted = QDesktopServices.openUrl(QUrl(args["url"]))
+            self.post(dict(do="plugin_reply", plugin=event["plugin"], seq=event["seq"], ok=accepted, error="" if accepted else "declined or unavailable"))
         elif kind == "air":
             self.status.setText("AirDrop · " + str(event.get("state", event.get("status", ""))))
         elif kind == "link" and protocol == "airdrop":
@@ -472,6 +492,14 @@ class Window(QMainWindow):
                 rejected.append(path)
         if rejected:
             self.status.setText(t("请选择普通文件；文件夹请先打包。"))
+
+    def open_items(self, paths):
+        if len(paths) == 1 and str(paths[0]).lower().endswith(".nekoplugin"):
+            self.show_plugins(paths[0])
+        elif len(paths) == 1 and str(paths[0]).lower().endswith((".nekotheme", ".nekotheme.json")):
+            self.import_theme(paths[0], confirm=True)
+        else:
+            self.add_files(paths)
 
     def choose_files(self):
         paths, _ = QFileDialog.getOpenFileNames(self, t("选择要分享的文件"))
@@ -640,6 +668,15 @@ class Window(QMainWindow):
             QMessageBox.warning(self, t("无法导入主题"), str(error))
             return None
 
+    def show_plugins(self, path=None):
+        dialog = PluginsDialog(self)
+        self.dialogs.append(dialog)
+        if path:
+            QTimer.singleShot(0, lambda: dialog.import_file(path))
+        dialog.exec()
+        self.dialogs.remove(dialog)
+        dialog.deleteLater()
+
     def show_settings(self):
         dialog = QDialog(self)
         dialog.setWindowTitle("nekodrop 设置")
@@ -766,6 +803,9 @@ class Window(QMainWindow):
         pairing = QPushButton("显示小米配对二维码")
         pairing.clicked.connect(lambda: self.post({"do": "xiaomi_pairing"}))
         form.addRow(xiaomi, pairing)
+        plugin_manager = QPushButton("插件与商店")
+        plugin_manager.clicked.connect(lambda: self.show_plugins())
+        form.addRow("", plugin_manager)
         radio_note = QLabel("AirDrop 需要启动 AWDL 系统服务。无线接口、频道及恢复方法见 Linux 使用文档。")
         radio_note.setWordWrap(True)
         form.addRow(radio_note)
@@ -897,6 +937,10 @@ class Window(QMainWindow):
             self.import_theme(urls[0].toLocalFile(), confirm=True)
             event.acceptProposedAction()
             return
+        if len(urls) == 1 and urls[0].isLocalFile() and urls[0].toLocalFile().lower().endswith(".nekoplugin"):
+            self.show_plugins(urls[0].toLocalFile())
+            event.acceptProposedAction()
+            return
         local = []
         for url in event.mimeData().urls():
             if url.isLocalFile():
@@ -948,8 +992,26 @@ def main():
     parser.add_argument("--backend", type=Path, default=ROOT / "nekodrop-backend")
     parser.add_argument("--smoke-test", action="store_true", help="Render and close without network workers")
     parser.add_argument("--validate-theme", type=Path, help="Validate a Theme Pack v2 without starting the desktop")
+    parser.add_argument("--validate-plugin", type=Path, help="Validate a plugin without running its entry")
+    parser.add_argument("--pack-plugin", type=Path, help="Create a validated plugin archive from a folder")
+    parser.add_argument("--output", type=Path, help="Output .nekoplugin for --pack-plugin")
     parser.add_argument("files", nargs="*")
     args = parser.parse_args()
+    os.environ["NEKODROP_BACKEND"] = str(args.backend)
+    if args.validate_plugin or args.pack_plugin:
+        from package import inspect_package, pack
+        try:
+            path = args.validate_plugin
+            if args.pack_plugin:
+                if not args.output:
+                    parser.error("--pack-plugin needs --output")
+                path = pack(args.pack_plugin, args.output)
+            plugin = inspect_package(path)
+            print(json.dumps(dict(id=plugin.manifest["Id"], version=plugin.manifest["Version"], sha256=plugin.sha256)))
+            return 0
+        except (OSError, ValueError) as error:
+            print(str(error), file=sys.stderr)
+            return 1
     if args.validate_theme:
         try:
             pack = read_pack(args.validate_theme)
@@ -987,7 +1049,7 @@ def main():
     if not server.listen(socket_path):
         raise SystemExit(server.errorString())
     window = Window(args.backend, args.background, args.smoke_test)
-    window.add_files(args.files)
+    QTimer.singleShot(0, lambda: window.open_items(args.files))
     connections = set()
 
     def connect():
@@ -1006,7 +1068,16 @@ def main():
                     return
                 try:
                     command = json.loads(raw.split(b"\n")[0])
-                    window.add_files(command.get("files", []))
+                    if command.get("do") == "prepare_update":
+                        different = str(ROOT.resolve()) != str(Path(command.get("path", "")).resolve())
+                        busy = any(row.cancel.isEnabled() for row in window.transfers.values())
+                        client.write((json.dumps(dict(ready=not busy, different=different)) + "\n").encode())
+                        client.flush()
+                        if not different and not busy:
+                            QTimer.singleShot(100, window.shutdown)
+                        client.disconnectFromServer()
+                        return
+                    window.open_items(command.get("files", []))
                     window.show_window()
                 except (ValueError, TypeError):
                     pass

@@ -26,6 +26,8 @@ public sealed class Settings
     public string HotkeyKeys { get; set; } = "Ctrl+Alt+N";
     public bool DragFloatWindow { get; set; }
     public List<string> DefaultDevices { get; set; } = [];
+    public List<string> PluginsOn { get; set; } = [];
+    public List<string> StoreSources { get; set; } = [];
     public bool RelayOn { get; set; }
     public List<RelayRuleData> RelayRules { get; set; } = [];
     public string ServiceId { get; set; } = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(6)).ToLowerInvariant();
@@ -54,6 +56,11 @@ public sealed class Settings
             DefaultDevices.Any(t => t is null || t.Length > 1024 || t.Split('\n') is not [ { Length: > 0 }, { Length: > 0 }, { Length: > 0 } ]))
             throw new ArgumentException("Invalid desktop integration settings");
         LinuxRelay.Validate(this);
+        if (PluginsOn is null || PluginsOn.Count > 100 || PluginsOn.Any(id => id is null ||
+                !System.Text.RegularExpressions.Regex.IsMatch(id, @"\A[a-z0-9][a-z0-9.-]{2,63}\z")))
+            throw new ArgumentException("Invalid enabled plugins");
+        if (StoreSources is null || StoreSources.Count > 20 || StoreSources.Any(source => source is null || StoreCatalog.NormalizeRepo(source) is null))
+            throw new ArgumentException("Invalid store sources");
     }
 
     public void Save()

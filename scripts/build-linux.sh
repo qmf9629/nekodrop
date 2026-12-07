@@ -56,6 +56,14 @@ cp linux/launcher.sh dist/nekodrop/nekodrop
 cp linux/radio.py dist/nekodrop/radio.py
 cp linux/requirements.txt dist/nekodrop/requirements.txt
 cp -a linux/packaging dist/nekodrop/
+cp linux/user_install.py dist/nekodrop/install.py
+(
+  cd build/linux-slirp-source
+  bash autogen.sh
+  ./configure
+  make -j"${NEKODROP_BUILD_JOBS:-4}"
+)
+cp build/linux-slirp-source/slirp4netns dist/nekodrop/runtime/plugins/slirp4netns
 nekodrop_ldc="${NEKODROP_LDC:-}"
 if [[ -z "$nekodrop_ldc" ]]; then
   nekodrop_ldc="$(command -v ldc2 || true)"

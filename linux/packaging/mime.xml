@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-nekodrop-plugin">
+    <comment>nekodrop plugin package</comment>
+    <glob pattern="*.nekoplugin"/>
+  </mime-type>
+  <mime-type type="application/x-nekodrop-theme">
+    <comment>nekodrop theme pack</comment>
+    <glob pattern="*.nekotheme"/>
+    <glob pattern="*.nekotheme.json"/>
+  </mime-type>
+</mime-info>

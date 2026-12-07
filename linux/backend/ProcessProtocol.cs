@@ -9,7 +9,7 @@ using System.Text.Json.Nodes;
 namespace NekoDrop;
 
 /// <summary>Linux workers keep the upstream JSON-lines protocol and run as the desktop user.</summary>
-sealed class ProcessProtocol(string protocol, string script, Func<Settings, bool> enabled) : IShareProtocol
+sealed class ProcessProtocol(string protocol, string script, Func<Settings, bool> enabled, string? pluginPackage = null) : IShareProtocol
 {
     readonly object gate = new();
     Process? worker;
@@ -30,9 +30,10 @@ sealed class ProcessProtocol(string protocol, string script, Func<Settings, bool
         lock (gate)
         {
             if (disposed) return;
-            var lan = protocol is "quickshare" or "huawei" ? LocalAddress() : null;
+            var lan = protocol is "quickshare" or "huawei" || pluginPackage is not null ? LocalAddress() : null;
             var next = enabled(settings) ? JsonSerializer.Serialize(new {
                 settings.DeviceName, settings.SaveFolder, Address = lan?.Address, Prefix = lan?.Prefix,
+                PluginRevision = pluginPackage is not null ? LinuxPlugins.Revision(pluginPackage) : null,
                 QuickShare = protocol == "quickshare" ? new { settings.QuickShareHotspot, settings.AwdlInterface } : null,
                 AirDrop = protocol == "airdrop" ? new { settings.Ask, settings.Discoverable, settings.AwdlInterface,
                     settings.ServiceId, settings.MediaFormat, settings.AppleIdentity, settings.Receive,
@@ -57,7 +58,16 @@ sealed class ProcessProtocol(string protocol, string script, Func<Settings, bool
             start.ArgumentList.Add(settings.SaveFolder);
             start.Environment["NEKODROP_LANG"] = settings.Language.StartsWith("zh") ? "zh" : "en";
             start.Environment["PYTHONIOENCODING"] = "utf-8";
-            if (protocol == "airdrop")
+            if (pluginPackage is not null)
+            {
+                start.ArgumentList.Add("--package"); start.ArgumentList.Add(pluginPackage);
+                if (lan is not null)
+                {
+                    start.ArgumentList.Add("--address"); start.ArgumentList.Add(lan.Value.Address);
+                    start.ArgumentList.Add("--prefix"); start.ArgumentList.Add(lan.Value.Prefix.ToString());
+                }
+            }
+            else if (protocol == "airdrop")
             {
                 start.ArgumentList.Add("--iface"); start.ArgumentList.Add(settings.AwdlInterface);
                 start.Environment["NEKODROP_SERVICE_ID"] = settings.ServiceId;
@@ -166,6 +176,7 @@ sealed class ProcessProtocol(string protocol, string script, Func<Settings, bool
     }
     public void Answer(string id, bool accept) => Post(new JsonObject { ["do"] = "answer", ["id"] = id, ["accept"] = accept });
     public void Cancel(string id) => Post(new JsonObject { ["do"] = "cancel", ["id"] = id });
+    public void PluginReply(JsonObject command) { if (pluginPackage is not null) Post(command); }
     public void SendFiles(string id, string peer, IReadOnlyList<string> files) => Send(id, new JsonObject {
         ["do"] = "send", ["id"] = id, ["peer"] = peer, ["files"] = new JsonArray(files.Select(f => (JsonNode?)JsonValue.Create(f)).ToArray()) });
     public void SendUrls(string id, string peer, IReadOnlyList<string> urls) => Send(id, new JsonObject {

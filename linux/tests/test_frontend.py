@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialogButtonB
 
 import app as frontend
 import desktop
+import plugins as plugin_ui
 from i18n import LANGUAGES, localizer, t
 from themes import Themes
 from desktop_widgets import default_target, match_defaults
@@ -83,6 +84,44 @@ class DesktopIntegration(unittest.TestCase):
         self.assertEqual(window.backend.processId(), pid)
         saved = json.loads((self.work / "config/nekodrop/settings.json").read_text())
         self.assertEqual((saved["Language"], saved["Theme"]), ("zh", "ink"))
+
+    def test_plugin_manager_requires_consent_and_installs_disabled(self):
+        from package import pack, data_home
+        os.environ["NEKODROP_BACKEND"] = str(DIST / "nekodrop-backend")
+        file = pack(REPO / "docs/plugins/folder-drop", self.work / "sample.nekoplugin")
+        window = self.window()
+        manager = plugin_ui.PluginsDialog(window)
+        self.addCleanup(manager.reject)
+        manager.show()
+        with patch.object(manager, "confirm", return_value=False):
+            manager.import_file(str(file))
+            self.until(lambda: manager.task is None)
+        target = data_home() / "plugin-packages/org.nekodrop.sample.folder-drop"
+        self.assertFalse(target.exists())
+        with patch.object(manager, "confirm", return_value=True):
+            manager.import_file(str(file))
+            self.until(lambda: target.is_dir() and manager.task is None)
+        self.assertEqual(manager.list.count(), 1)
+        self.assertEqual(window.settings.get("PluginsOn"), [])
+        manager.source.setText("https://github.com/example/test.git")
+        manager.add_repository()
+        self.until(lambda: window.settings.get("StoreSources") == ["example/test"])
+        manager.grab().save(str(self.work / "plugins.png"))
+        self.assertGreater((self.work / "plugins.png").stat().st_size, 1000)
+        manager.sources.setCurrentRow(0)
+        manager.remove_repository()
+        self.until(lambda: window.settings.get("StoreSources") == [])
+
+    def test_plugin_calls_cannot_impersonate_another_protocol(self):
+        window = self.window()
+        QApplication.clipboard().setText("unchanged")
+        event = dict(event="plugin_call", protocol="airdrop", plugin="example.test",
+                     call="clipboard", seq=1, args={"text": "plugin fixture"})
+        window.handle_event(event)
+        self.assertEqual(QApplication.clipboard().text(), "unchanged")
+        event["protocol"] = "plugin:example.test"
+        window.handle_event(event)
+        self.assertEqual(QApplication.clipboard().text(), "plugin fixture")
 
     def test_settings_dialog_saves_language_theme_and_login_entry(self):
         window = self.window()

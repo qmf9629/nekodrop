@@ -3,29 +3,18 @@
 set -euo pipefail
 nekodrop_repo="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 nekodrop_source="$nekodrop_repo/dist/nekodrop"
-if [[ ! -x "$nekodrop_source/nekodrop-backend" ]]; then
+if [[ "${1:---user}" != --uninstall-user && "${1:---user}" != --rollback-user && ! -x "$nekodrop_source/nekodrop-backend" ]]; then
   printf '%s\n' 'Run scripts/build-linux.sh before installing.' >&2; exit 1
 fi
 case "${1:---user}" in
   --user)
-    if [[ "$EUID" == 0 ]]; then printf '%s\n' 'Run --user as your desktop user.' >&2; exit 1; fi
-    nekodrop_data="${XDG_DATA_HOME:-$HOME/.local/share}"
-    nekodrop_target="$nekodrop_data/nekodrop/app"
-    mkdir -p "$nekodrop_target" "$HOME/.local/bin" "$nekodrop_data/applications" "$nekodrop_data/icons/hicolor/256x256/apps"
-    cp -a "$nekodrop_source/." "$nekodrop_target/"
-    if [[ ! -x "$nekodrop_target/.venv/bin/python" ]]; then python3 -m venv "$nekodrop_target/.venv"; fi
-    "$nekodrop_target/.venv/bin/python" -m pip install --disable-pip-version-check -r "$nekodrop_target/requirements.txt"
-    ln -sfn "$nekodrop_target/nekodrop" "$HOME/.local/bin/nekodrop"
-    cp "$nekodrop_target/nekodrop.png" "$nekodrop_data/icons/hicolor/256x256/apps/io.github.qmf9629.nekodrop.png"
-    # Desktop Exec follows the freedesktop quoted-argument syntax, including paths with spaces.
-    python3 - "$nekodrop_target/nekodrop" "$nekodrop_data/applications/io.github.qmf9629.nekodrop.desktop" <<'PY'
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(sys.argv[1]).parent / 'frontend'))
-from desktop import desktop_entry
-Path(sys.argv[2]).write_text(desktop_entry(sys.argv[1]), encoding='utf-8')
-PY
-    printf 'Installed desktop app to %s\n' "$nekodrop_target"
+    exec python3 "$nekodrop_repo/linux/user_install.py" install --source "$nekodrop_source"
+    ;;
+  --rollback-user)
+    exec python3 "$nekodrop_repo/linux/user_install.py" rollback
+    ;;
+  --uninstall-user)
+    exec python3 "$nekodrop_repo/linux/user_install.py" uninstall
     ;;
   --system-radio)
     if [[ "$EUID" != 0 ]]; then printf '%s\n' 'The radio service installation needs root.' >&2; exit 1; fi
@@ -39,5 +28,5 @@ PY
     systemctl daemon-reload
     printf '%s\n' 'Installed radio service. Configure /etc/nekodrop/radio.conf, then start nekodrop-awdl@<interface>.'
     ;;
-  *) printf '%s\n' 'Usage: scripts/install-linux.sh [--user|--system-radio]' >&2; exit 1 ;;
+  *) printf '%s\n' 'Usage: scripts/install-linux.sh [--user|--rollback-user|--uninstall-user|--system-radio]' >&2; exit 1 ;;
 esac

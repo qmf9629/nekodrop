@@ -22,17 +22,18 @@
 
 ## 构建
 
-需要 Git、Python 3.11+、.NET 8 SDK、Rust 1.95+、LDC（ldc2）、C/C++、CMake 3.25+、libev、libpcap、libnl3 和 OpenSSL 开发文件。运行需要 Qt 的 X11/Wayland 系统库、BlueZ 和桌面 D-Bus。Apple ID 需要 libsecret 及解锁的 Secret Service（KDE Wallet/GNOME Keyring）。
+需要 Git、Python 3.11+、.NET 8 SDK、Rust 1.95+、LDC（ldc2）、C/C++、CMake 3.25+、libev、libpcap、libnl3、OpenSSL、autoconf/automake/pkg-config、libslirp/libcap/libseccomp 开发文件。运行需要 Qt 的 X11/Wayland 库、BlueZ 和桌面 D-Bus。Apple ID 需要 libsecret 及解锁的 Secret Service；插件需要 bubblewrap、nftables、iproute2 和 libslirp/libseccomp。
 
 Ubuntu 24.04 的原生依赖：
 
 ```bash
 sudo apt install build-essential cmake git python3-venv libev-dev libpcap-dev \
   libnl-3-dev libnl-genl-3-dev libnl-route-3-dev openssl bluez iw iproute2 \
-  network-manager libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0 ldc libssl-dev libsecret-1-0
+  network-manager libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0 ldc libssl-dev libsecret-1-0 \
+  autoconf automake pkg-config libslirp-dev libcap-dev libseccomp-dev bubblewrap nftables
 ```
 
-Arch/CachyOS 需要 base-devel cmake git python python-pip libev libpcap libnl openssl bluez bluez-utils iw iproute2 networkmanager rust ldc libsecret 和 .NET 8 SDK。NEKODROP_LDC 可指定项目内 D 编译器。构建不修改系统包、网卡、路由或防火墙。
+Arch/CachyOS 需要 base-devel cmake git python python-pip libev libpcap libnl openssl bluez bluez-utils iw iproute2 networkmanager rust ldc libsecret libslirp libcap libseccomp bubblewrap nftables 和 .NET 8 SDK。NEKODROP_LDC 可指定项目内 D 编译器。构建不修改系统包、网卡、路由或防火墙；插件规则仅安装到各自的新网络命名空间。
 
 进入仓库后：
 
@@ -142,6 +143,36 @@ bash scripts/install-linux.sh --user
 
 配置和私钥使用用户专属权限。Linux 不创建 `:Zone.Identifier` 旁文件。接收文件使用 Linux 排他的原子发布，已有文件、同名目录及同时到达的同名文件均保留。
 
+### 安装包、升级和卸载
+
+构建后可生成独立的安装归档（无需源码目录）：
+
+~~~bash
+python3 scripts/package-linux.py
+# 可选：包含当前 Python 次版本和当前架构的全部 wheel，使用固定 SHA-256 离线安装
+python3 scripts/package-linux.py --bundle-wheels
+~~~
+
+产物在 dist/packages/；归档有 .sha256，解压目录有 SHA256SUMS 及构建信息。仍依赖系统 Python 和原生运行库，不是跨 glibc 的 AppImage；离线包会检查 Python 次版本。CI 分别产生 x86_64/arm64 归档。
+
+在解压出的 nekodrop 目录中，以普通用户运行：
+
+~~~bash
+python3 install.py install
+python3 install.py rollback
+python3 install.py uninstall
+~~~
+
+仓库内也可用 scripts/install-linux.sh 的 --user、--rollback-user、--uninstall-user。安装器先准备虚拟环境并验证后台/Qt 启动，再切换版本；失败恢复原程序，保留上一版供回滚。升级通过用户套接字请求桌面退出，存在活动传输时停止升级。最早的开发版没有退出握手，需先关闭窗口或托盘退出一次。卸载只移除程序和桌面/MIME/自启动入口，保留设置、身份、插件数据和接收文件。AWDL 系统服务单独管理。
+
+### 插件与商店
+
+设置的“插件与商店”支持安装确认、启停、卸载、参数/密钥设置、官方签名商店、自定义 GitHub 来源和主题商店。安装后默认停用；双击或拖入 .nekoplugin 会先显示名称、发布者、权限、端口和 SHA-256。包和清单不匹配或 Windows 专有入口会被拒绝。
+
+每个插件使用独立 bubblewrap 命名空间、零能力、no-new-privileges 和 seccomp。发送文件复制到只读暂存目录；接收先隔离暂存，每次确认后排他发布；插件不能读取相邻文件、宿主家目录或 D-Bus。设置密码用 Secret Service 支持的 AES-GCM 加密。退出会结束命名空间中的子进程。
+
+网络使用固定 slirp4netns、命名空间内 nft 规则及声明端口的 LAN 转发；拒绝宿主服务/网关别名/元数据地址，互联网需单独授权。目前仍是 NAT：插件看到 10.0.2.100，组播及广播自身地址的插件需要继续适配。上游 Folder Drop 已在真实沙箱完成双向收发，不能据此推断任意网络插件均兼容。格式、权限与原生入口覆盖见 PLUGINS.md。
+
 ### 桌面设置
 
 设置中的“语言”支持上游的九种语言和跟随系统。共享文案读取上游语言包；Linux 专有文案目前提供简体中文和英文，其他语言缺少文案时回退为英文。语言切换即时生效，不重启协议进程。
@@ -195,8 +226,8 @@ CI 在 Ubuntu x86_64/arm64 上构建并上传开发产物。CI 无无线网卡�
 - 以 root 启动无线服务，验证 Intel 本机监听/注入、与 iPhone/Mac 双向 AirDrop、失败后 Wi-Fi 恢复及长时间运行；随后建立 Linux 网卡实测矩阵。
 - 验证 BlueZ MTA GATT 的真实手机握手与双向收发；验证小米同账号、华为和 LAN Quick Share。
 - 用 OPPO 验证 Quick Share/MTA BLE、RFCOMM、热点升级及恢复；用 iPhone 验证实际 Apple ID 登录、双向 AirDrop 及联系人模式。
-- 完善跨协议实测；移植第三方插件沙箱/商店、完整主题视觉、剩余桌面集成和 Linux 专有翻译。快捷键门户和浮窗已接入，仍需桌面实测。
+- 完善跨协议实测、插件组播/地址广播适配、完整主题视觉、剩余桌面集成和 Linux 专有翻译。插件沙箱/商店、快捷键门户和浮窗已接入，仍需更多实际插件和桌面实测。
 - 验证 Wi-Fi 与 AWDL 并发方案。现有 stock Linux 驱动路径不能直接等同于 Windows 双 MAC 固件后端。
-- 完善发行版打包及 Wayland/X11、桌面托盘、休眠恢复的实机验收。
+- 完善发行版系统包/AppImage，以及 Wayland/X11、桌面托盘、休眠恢复的实机验收。独立用户安装归档、离线 wheel、回滚和卸载已接入。
 
 本分支持续推进完整移植；自动测试通过不等同于全部手机互通或 Windows 功能完整对等。

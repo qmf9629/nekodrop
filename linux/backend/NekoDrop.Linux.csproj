@@ -10,6 +10,7 @@
     <Version>2.7.13</Version>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../build/linux-plugins/*.cs" Link="Shared/Plugins/%(Filename)%(Extension)" />
     <!-- Compile upstream protocol code directly so upstream fixes remain shared. -->
     <Compile Include="../../app/client/Protocols.cs" Link="Shared/Protocols.cs" />
     <Compile Include="../../app/client/Relay.cs" Link="Shared/Relay.cs" />

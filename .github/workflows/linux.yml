@@ -29,7 +29,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential cmake libev-dev libpcap-dev libnl-3-dev \
             libnl-genl-3-dev libnl-route-3-dev openssl libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0 \
-            libglib2.0-bin desktop-file-utils ldc libssl-dev libsecret-1-0
+            libglib2.0-bin desktop-file-utils ldc libssl-dev libsecret-1-0 \
+            autoconf automake pkg-config libslirp-dev libcap-dev libseccomp-dev bubblewrap nftables iproute2
       - name: Select Rust for the pinned native Apple ID client
         run: |
           rustup toolchain install 1.95.0 --profile minimal
@@ -39,11 +40,11 @@ jobs:
       - name: Test protocols, actual loopback transfers, radio library and desktop startup
         run: bash scripts/test-linux.sh
       - name: Archive the development build
-        run: tar -C dist -czf nekodrop-${{ runner.arch }}.tar.gz nekodrop
+        run: python3 scripts/package-linux.py
       - uses: actions/upload-artifact@v4
         with:
           name: nekodrop-linux-${{ runner.arch }}
-          path: nekodrop-${{ runner.arch }}.tar.gz
+          path: dist/packages/*
       - uses: actions/upload-artifact@v4
         if: always()
         with:

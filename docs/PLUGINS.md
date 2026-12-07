@@ -3,6 +3,64 @@
 This is the reference for the module format, the bridge protocol and the store.
 For a step-by-step guide (中文 / English) start with [MODULE-GUIDE.md](MODULE-GUIDE.md).
 
+## Linux client
+
+The native Qt client exposes **Settings → Plugins and store**. It validates the
+shared upstream manifest, shows the package hash and permissions, then installs
+for the current user. Installed packages start disabled. The online catalog
+uses the same upstream ECDSA keys; custom GitHub sources remain unreviewed.
+Theme downloads use the same signed catalog and package hash checks. Empty
+catalogs are shown explicitly.
+
+Linux runs each module inside mandatory bubblewrap user/mount/PID/IPC/network
+namespaces. Capabilities are cleared, no-new-privileges and seccomp are inherited
+by children, and namespace creation plus host-wide socket families are blocked.
+The host home, desktop/system D-Bus and display sockets are not mounted. Failure
+to create the sandbox stops the module; there is no unsandboxed fallback.
+
+Only the package and system runtime are readable. The module may write its own
+data and folders the user explicitly selected. Folder setting defaults must be
+empty. Selected send files are copied into a private read-only mount; adjacent
+host files are not exposed. Receives go to a separate staging folder and are
+published without overwriting only after the user approves that request.
+Global automatic acceptance and relay rules do not apply to module requests.
+Secret settings use AES-GCM and the desktop Secret Service; no plaintext fallback
+is provided.
+
+Networking uses a pinned slirp4netns, nft rules inside the module namespace,
+and declared inbound port forwards bound only to the active LAN address.
+Host services, gateway aliases and link-local metadata addresses are blocked.
+LAN destinations are limited to connected subnets; public internet access needs
+its separate permission. **This is NAT networking:** the module sees
+10.0.2.100, and multicast discovery or protocols that advertise their own
+address still need Linux-specific adaptation. This does not yet provide full
+network compatibility for arbitrary Windows modules.
+
+Python modules keep the common entry. Native modules need a Linux ELF entry; a
+Windows-only executable is refused. A cross-platform manifest may keep its
+Windows entry and add an override:
+
+~~~json
+"entry": {
+  "type": "exe", "program": "windows/bridge.exe",
+  "linux": { "type": "exe", "program": "linux/bridge", "args": [] }
+}
+~~~
+
+Packages live in $XDG_DATA_HOME/nekodrop/plugin-packages/<id>; writable module
+data remains in nekodrop/plugins/<id>, settings in nekodrop/module-settings.
+Uninstall removes the package while retaining its data and settings.
+
+~~~bash
+nekodrop --pack-plugin docs/plugins/folder-drop --output folder-drop.nekoplugin
+nekodrop --validate-plugin folder-drop.nekoplugin
+~~~
+
+The local validation includes a real sandboxed Folder Drop send/receive,
+explicit acceptance with automatic acceptance disabled, host-service denial,
+descendant cleanup, malformed archives and encrypted settings. Physical network
+modules still require their own interoperability tests.
+
 中文概要：AirDrop 及其附属组件是核心，其余都是模块。nekodrop 自带的模块和第三方模块用**同一个 `plugin.json` 格式**。第三方模块打包成 `.nekoplugin`（zip + `plugin.json`），以独立进程运行，用下面的 JSON 行协议和 nekodrop 通信；它能做什么由 `permissions` 决定，nekodrop 会强制执行。手把手的教程见 [MODULE-GUIDE.md](MODULE-GUIDE.md)。
 
 ## Kinds of modules

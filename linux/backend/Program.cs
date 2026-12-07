@@ -18,6 +18,8 @@ static class Program
     {
         Console.InputEncoding = Encoding.UTF8;
         Console.OutputEncoding = new UTF8Encoding(false);
+        if (args.FirstOrDefault() is "--plugin-manifest" or "--store-list" or "--store-verify")
+            return await PluginCommands.Run(args[0]);
         if (args.Contains("--selftest"))
         {
             int result = await LocalSendCancelSelfTest.RunAsync();
@@ -42,6 +44,7 @@ static class Program
             settings.AirDropOn = settings.LocalSendOn = settings.MtaOn = settings.QuickShareOn = settings.HuaweiShareOn = settings.XiaomiShareOn = false;
         }
         else settings.Save();
+        if (args.Contains("--offline")) settings.PluginsOn = [];
         L.Use(settings.Language);
         XiaomiLyraLog.Sink = Log;
         using var session = new SemaphoreSlim(1, 1);
@@ -59,6 +62,7 @@ static class Program
             Worker("airdrop", "airdrop/linux-engine.py", s => s.AirDropOn, "", "", true),
         ]);
         using var lifetime = new CancellationTokenSource();
+        var plugins = new LinuxPlugins();
         var relay = new LinuxRelay(host, () => settings, session, Emit);
         var relayTask = relay.RunAsync(lifetime.Token);
         host.Log += Log;
@@ -67,7 +71,8 @@ static class Program
             obj["protocol"] = protocol;
             Emit(obj);
             relay.Observe(protocol, obj);
-            if (!settings.Ask && (string?)obj["event"] == "asked" && (string?)obj["id"] is { } id)
+            if (!settings.Ask && !protocol.StartsWith("plugin:", StringComparison.Ordinal) &&
+                (string?)obj["event"] == "asked" && (string?)obj["id"] is { } id)
                 _ = Task.Run(async () => {
                     await session.WaitAsync();
                     try { host.Answer(id, true); }
@@ -127,6 +132,15 @@ static class Program
                             host.Send(id, peer, payload, urls);
                             break;
                         case "get": ShowSettings(); break;
+                        case "plugins_reload": Apply(); ShowPlugins(); break;
+                        case "plugin_reply":
+                            var pluginId = (string)command["plugin"]!;
+                            if (host.Get("plugin:" + pluginId) is ProcessProtocol pluginEngine)
+                            {
+                                command["do"] = "reply";
+                                pluginEngine.PluginReply(command);
+                            }
+                            break;
                         case "set":
                             var merged = JsonSerializer.SerializeToNode(settings)!.AsObject();
                             foreach (var entry in (command["settings"] as JsonObject) ?? []) merged[entry.Key] = entry.Value?.DeepClone();
@@ -171,6 +185,7 @@ static class Program
 
         void Apply(bool report = true)
         {
+            plugins.Reload(host);
             var effective = JsonSerializer.Deserialize<Settings>(JsonSerializer.Serialize(settings))!;
             // The legacy LAN workers have no receive-only visibility command.
             // Pause those modules while hidden; retain the user's selected flags.
@@ -185,11 +200,12 @@ static class Program
             }
         }
         void ShowSettings() => Emit(new JsonObject { ["event"] = "settings", ["settings"] = JsonSerializer.SerializeToNode(settings) });
+        void ShowPlugins() => Emit(new JsonObject { ["event"] = "plugins", ["entries"] = plugins.Entries.DeepClone() });
     }
 
     static ProtocolSpec Worker(string name, string script, Func<Settings, bool> enabled, string peerPrefix, string requestPrefix, bool urls = false) =>
         new(name, enabled,
-            id => peerPrefix.Length == 0 || id.StartsWith(peerPrefix, StringComparison.Ordinal),
-            id => requestPrefix.Length == 0 || id.StartsWith(requestPrefix, StringComparison.Ordinal),
+            id => peerPrefix.Length == 0 ? !id.StartsWith("plugin:", StringComparison.Ordinal) : id.StartsWith(peerPrefix, StringComparison.Ordinal),
+            id => requestPrefix.Length == 0 ? !id.StartsWith("pluginreq:", StringComparison.Ordinal) : id.StartsWith(requestPrefix, StringComparison.Ordinal),
             () => ProcessProtocol.Detect(script), () => new ProcessProtocol(name, script, enabled), SendsUrls: urls, UntrustedNames: name != "airdrop");
 }

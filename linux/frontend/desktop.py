@@ -38,7 +38,7 @@ def desktop_entry(launcher, background=False):
     return ('[Desktop Entry]\nType=Application\nName=nekodrop\n'
             f'Exec=/usr/bin/env -- "{program}" {arguments}\nIcon={APP_ID}\nTerminal=false\n'
             + ('X-GNOME-Autostart-enabled=true\n' if background else
-               'Categories=Network;FileTransfer;\nStartupNotify=true\nMimeType=application/octet-stream;\n'))
+               'Categories=Network;FileTransfer;\nStartupNotify=true\nMimeType=application/x-nekodrop-plugin;application/x-nekodrop-theme;\n'))
 
 
 def set_autostart(enabled, launcher):

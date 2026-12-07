@@ -17,6 +17,7 @@ PINS = {
     "wirdrop": ("https://github.com/JungyoKim/WirDrop.git", "7c5308ca7fb9ee3d375e4c4ca93f7f9d6a7542a6"),
     "provision": ("https://github.com/Dadoum/Provision.git", "7717ce1f7b3c9779fe9982005d07b6665071a239"),
     "slf4d": ("https://github.com/andrewlalis/slf4d.git", "06f1c916387690c74816e8f0c7442681cd7c7242"),
+    "slirp4netns": ("https://github.com/rootless-containers/slirp4netns.git", "944fa94090e1fd1312232cbc0e6b43585553d824"),
 }
 
 
@@ -94,6 +95,19 @@ def main():
     copy(sources["androp"] / "LICENSE", huawei / "LICENSE.androp.txt")
     copy(sources["androp"] / "NOTICE.en.md", huawei / "NOTICE.androp.md")
     copy(REPO / "linux/frontend", output / "frontend")
+    run(sys.executable, REPO / "scripts/stage-plugins-linux.py")
+    copy(REPO / "linux/plugins", runtime / "plugins")
+    slirp = REPO / "build/linux-slirp-source"
+    if slirp.exists():
+        shutil.rmtree(slirp)
+    # git archive excludes generated local build files and keeps third_party clean.
+    import io
+    import tarfile
+    archive = subprocess.check_output(["git", "-C", str(sources["slirp4netns"]), "archive", "HEAD"])
+    with tarfile.open(fileobj=io.BytesIO(archive)) as package:
+        package.extractall(slirp, filter="data")
+    copy(slirp / "COPYING", runtime / "plugins/LICENSE.slirp4netns")
+    copy(slirp / "vendor/parson/LICENSE", runtime / "plugins/LICENSE.parson")
     run(sys.executable, REPO / "scripts/stage-appleid-linux.py", "--wirdrop", sources["wirdrop"],
         "--provision", sources["provision"], "--logging", sources["slf4d"],
         "--build", REPO / "build/linux-appleid", "--runtime", runtime / "appleid")
