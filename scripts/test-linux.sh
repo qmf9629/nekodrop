@@ -10,6 +10,8 @@ fi
 mkdir -p build/linux-test-logs
 dist/nekodrop/nekodrop-backend --selftest
 "$nekodrop_python" -m unittest discover -s linux/tests -v
+export CARGO_HOME="${NEKODROP_CARGO_HOME:-$nekodrop_repo/.tools/cargo}"
+cargo test --release --locked --manifest-path build/linux-appleid/login/Cargo.toml
 "$nekodrop_python" -m unittest discover -s dist/nekodrop/runtime/airdrop/tests -v >build/linux-test-logs/airdrop.log 2>&1
 tail -5 build/linux-test-logs/airdrop.log
 "$nekodrop_python" scripts/test-mdns-compat.py dist/nekodrop/runtime/airdrop -v

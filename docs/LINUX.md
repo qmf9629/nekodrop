@@ -8,31 +8,31 @@
 
 | 部分 | Linux 实现 | 验证范围 |
 | --- | --- | --- |
-| 桌面 | 原生 Qt 窗口、文件选择、多设备发送、拖放、网页链接、确认接收、取消、进度、历史、托盘、协议开关、语言、主题配色、自启动 | 使用真实后台的无显示启动与渲染，设置对话框及 GIO 实际入口启动；实际桌面托盘仍需验证 |
+| 桌面 | 原生 Qt 收发窗口、历史、托盘、语言、主题包、自启动、门户全局快捷键、浮动投递窗口、默认设备、显式剪贴板添加 | 真实后台启动渲染、私有门户 D-Bus、GIO 启动和默认设备行为；实际快捷键授权仍需验证 |
 | 规则中继 | 复用上游规则格式及设备匹配，在 AirDrop/MTA/LocalSend 之间转发已确认接收的文件 | 真实 LocalSend 接收及 HTTP 转发，目标拒收、离线、规则关闭、同名来源不匹配；跨手机协议仍需实机验证 |
-| AirDrop | 同一个固定版本引擎和上游补丁；Linux IPv6 接口发现、XDG 身份路径、BlueZ Apple 广播、导入身份目录 | 引擎测试和本机 IPv6/TLS 文件传输；未验证 Apple 实机 |
+| AirDrop | 固定引擎、Linux IPv6、XDG 身份、BlueZ Apple 广播、身份导入、原生 Apple ID 登录/验证码/刷新/联系人同步 | IPv6/TLS 回环、原生密码学、ADI ELF 加载、取消清理、凭据加密；尚未输入账户凭据或验证 Apple 实机 |
 | AWDL | 固定 OWL 版本，上游接收安全修复；独立 systemd 无线服务 | Linux 编译和 OWL 的 52 项测试；未启动本机无线服务 |
 | LocalSend v2 | 直接编译上游 C# 协议文件；Linux 设备标识、私钥权限、原子文件发布 | 真实 HTTPS 接收、HTTP 发送、文件内容校验，以及上游取消/异常测试 |
 | MTA v2 | 直接编译上游 C# 协议，蓝牙通过 D-Bus/Bleak 转接到 BlueZ；保留 HTTPS/WSS、密钥协商、ZIP 流式收发 | 原有收包/取消/并发发布测试；本机 BlueZ GATT 广播、扫描与退出；未验证安卓实机 |
 | 小米互传 | 直接复用 QR 接收、Lyra、KCP、mDNS、同账号认证；Qt 登录二维码入口 | 上游协议、身份、密码学、二维码、下载和 MD5 自检；未验证手机 |
-| Quick Share | 原有独立 Python 协议进程，LAN 发现和收发 | 包含模拟传输的协议进程自检；Linux 蓝牙发现/RFCOMM/热点升级尚未接入 |
+| Quick Share | 共享加密协议进程，LAN、BLE 发现/广播/GATT、动态 SDP/RFCOMM、可选 NetworkManager 热点升级 | 协议自检、真实 BlueZ 注册/广播/扫描/退出、流式代理、后台启停；热点恢复为模拟测试，尚未改变 Wi-Fi 或手机互通 |
 | 华为分享 | 原有独立 anDrop 协议进程；修复 POSIX 排他发布和 XDG 身份路径 | 进程和本地传输适配自检；未验证华为实机 |
 
 当前开发机是 CachyOS x86_64、`iwlwifi`。**Windows 支持列表不能用于推断 Linux 网卡支持**：Linux 必须由当前内核驱动支持监听和注入。上游 Windows 用户态固件的双 MAC 并发能力还没有移植，因此此版本不承诺“Wi-Fi 上网与 AWDL 同时工作”。
 
 ## 构建
 
-需要 Git、Python 3.11+（含 venv/pip）、.NET 8 SDK、C/C++ 编译器、CMake 3.25+、libev、libpcap、libnl3（含 generic-netlink/route 开发文件）、OpenSSL。桌面运行需要 Qt 所需的系统 X11/Wayland 库。蓝牙需要运行中的 BlueZ 和有权限访问系统 D-Bus 的桌面会话。
+需要 Git、Python 3.11+、.NET 8 SDK、Rust 1.95+、LDC（ldc2）、C/C++、CMake 3.25+、libev、libpcap、libnl3 和 OpenSSL 开发文件。运行需要 Qt 的 X11/Wayland 系统库、BlueZ 和桌面 D-Bus。Apple ID 需要 libsecret 及解锁的 Secret Service（KDE Wallet/GNOME Keyring）。
 
 Ubuntu 24.04 的原生依赖：
 
 ```bash
 sudo apt install build-essential cmake git python3-venv libev-dev libpcap-dev \
   libnl-3-dev libnl-genl-3-dev libnl-route-3-dev openssl bluez iw iproute2 \
-  network-manager libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0
+  network-manager libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0 ldc libssl-dev libsecret-1-0
 ```
 
-Arch/CachyOS 的原生依赖为 `base-devel cmake git python python-pip libev libpcap libnl openssl bluez bluez-utils iw iproute2 networkmanager`，另需合适的 .NET 8 SDK。构建不会自行修改系统包、网卡、路由或防火墙。
+Arch/CachyOS 需要 base-devel cmake git python python-pip libev libpcap libnl openssl bluez bluez-utils iw iproute2 networkmanager rust ldc libsecret 和 .NET 8 SDK。NEKODROP_LDC 可指定项目内 D 编译器。构建不修改系统包、网卡、路由或防火墙。
 
 进入仓库后：
 
@@ -146,7 +146,23 @@ bash scripts/install-linux.sh --user
 
 设置中的“语言”支持上游的九种语言和跟随系统。共享文案读取上游语言包；Linux 专有文案目前提供简体中文和英文，其他语言缺少文案时回退为英文。语言切换即时生效，不重启协议进程。
 
-“主题”提供跟随 Linux 系统和八个上游内置主题的配色、部分圆角参数。Qt 直接读取 .nekotheme JSON 色彩数据；WPF 的 XAML 样式、图案、标题栏和毛玻璃效果尚未移植。“登录后启动”在用户配置目录的 autostart/ 下创建 io.github.qmf9629.nekodrop.desktop（遵守 XDG_CONFIG_HOME），以 --background 启动普通用户桌面程序；没有系统托盘时显示窗口。取消勾选会删除该入口。
+“主题”支持系统、八个上游内置主题及 .nekotheme v2 JSON/ZIP 的导入、删除；Qt 映射颜色、渐变、图案、圆角、间距、字体、品牌图、设备图标、背景及 XAML 静态 Setter。WPF 模板、定制标题栏和毛玻璃尚未转换。主题位于 XDG_DATA_HOME/nekodrop/themes；用 nekodrop --validate-theme 文件路径 校验。自启动遵守 XDG autostart，以 --background 启动普通用户程序。
+
+### 原生 Apple ID
+
+设置的“登录 Apple ID”提供密码登录、iPhone 验证码、手动身份刷新和 iCloud 联系人哈希同步。认证和证书代码来自固定 WirDrop 及上游补丁，本地 ADI 助手来自固定 Provision。无需 Windows DLL 或 Wine，不调用公共 anisette 服务。
+
+首次使用从 Apple 官方 Apple Music APK 下载约 136 MiB，核对固定 APK SHA-256 及架构库 SHA-256；不匹配则停止。Apple 二进制不随构建产物分发，存在 XDG_DATA_HOME/nekodrop/apple-components。身份存在 XDG_DATA_HOME/nekodrop/appleid/<随机 ID>/。
+
+密码和验证码只经私有管道传递，窗口清空输入框。会话/令牌使用 AES-GCM，主密钥只存桌面 Secret Service；不可用时停止，不回退为明文或旁文件密钥。身份私钥和 ADI 状态使用用户专属权限。关闭窗口终止登录进程组并删除未完成的新账户目录。Apple 凭据暂未签发时保留已加密会话，可稍后刷新；新身份/联系人会触发引擎重新加载，传输中则推迟。
+
+本机已验证原生 ELF 加载、密码学、取消与加密路径；尚未输入用户凭据实际登录。iPhone AirDrop 实测还需 AWDL 系统服务。
+
+### 快捷键、投递窗口和 Quick Share
+
+全局快捷键通过 GlobalShortcuts 桌面门户请求授权，默认 Ctrl+Alt+N；不支持时报告原因，不截获键盘。浮动投递窗口是普通置顶 Qt 窗口，不是 Wayland 全局拖动监听或 layer-shell。右键设置默认设备后，投递只向这些明确选定的目标发送；离线最多等待 12 秒，同名有歧义则保留项目。LocalSend 使用稳定设备 ID。
+
+Quick Share 注册 BlueZ Profile、GATT、BLE 广播；无 LAN 仍可使用蓝牙。临时 Wi-Fi 加速默认关闭；开启后使用 NetworkManager 临时连接、checkpoint 和 90 秒自动回滚，结束或取消后恢复，AWDL 存在时主动避让。目前未实际切换本机 Wi-Fi，仍需 OPPO 验证。
 
 ### 规则中继
 
@@ -168,7 +184,7 @@ relay 事件报告 sending、sent、declined、failed、cancelled 或 kept。转
 bash scripts/test-linux.sh
 ```
 
-验证包含共享 C# 协议自检、实际 LocalSend 双向传输、两个 AirDrop 进程之间的 IPv6/TLS 回环传输、文件内容比对、接收路径处理、原子并发发布、取消/失败清理、BlueZ 模块加载、OWL 测试、Qt 无显示启动和渲染。所有接收文件及配置都使用临时目录。无线硬件和真实手机验收与这些测试分开记录。
+验证包含共享 C# 协议自检、实际 LocalSend 双向传输、两个 AirDrop 进程之间的 IPv6/TLS 回环传输、文件内容比对、接收路径处理、原子并发发布、取消/失败清理、BlueZ 模块加载、OWL 测试、Qt 无显示启动和渲染。所有接收文件及配置都使用临时目录。无线硬件和真实手机验收与这些测试分开记录。新增检查包含原生 Apple ID 密码学、凭据加密、取消、主题异常归档、门户 D-Bus 和 Quick Share 后台启停。
 
 新增桌面验收覆盖语言/主题即时切换、用户设备名不被翻译、设置对话框保存、规则对话框保存、自启动入口真实执行（含空格、引号、百分号、反斜线、美元符号路径）。中继验收用真实 LocalSend HTTPS 接收并向 HTTP 接收端转发，检查内容及本机副本；测试均使用临时 XDG 目录，不修改用户自启动。
 
@@ -178,9 +194,9 @@ CI 在 Ubuntu x86_64/arm64 上构建并上传开发产物。CI 无无线网卡�
 
 - 以 root 启动无线服务，验证 Intel 本机监听/注入、与 iPhone/Mac 双向 AirDrop、失败后 Wi-Fi 恢复及长时间运行；随后建立 Linux 网卡实测矩阵。
 - 验证 BlueZ MTA GATT 的真实手机握手与双向收发；验证小米同账号、华为和 LAN Quick Share。
-- 接入 Linux Quick Share 蓝牙/RFCOMM 与热点升级。
-- 完善规则中继的跨协议手机实测；移植第三方插件沙箱/商店、完整主题视觉、全局快捷键、拖动浮窗、Apple ID 交互式登录，以及剩余桌面集成和 Linux 专有文案翻译。
+- 用 OPPO 验证 Quick Share/MTA BLE、RFCOMM、热点升级及恢复；用 iPhone 验证实际 Apple ID 登录、双向 AirDrop 及联系人模式。
+- 完善跨协议实测；移植第三方插件沙箱/商店、完整主题视觉、剩余桌面集成和 Linux 专有翻译。快捷键门户和浮窗已接入，仍需桌面实测。
 - 验证 Wi-Fi 与 AWDL 并发方案。现有 stock Linux 驱动路径不能直接等同于 Windows 双 MAC 固件后端。
 - 完善发行版打包及 Wayland/X11、桌面托盘、休眠恢复的实机验收。
 
-这些项目没有用占位实现冒充已支持功能；本分支定位为完整移植工作的第一阶段。
+本分支持续推进完整移植；自动测试通过不等同于全部手机互通或 Windows 功能完整对等。

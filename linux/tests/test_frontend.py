@@ -24,6 +24,7 @@ import app as frontend
 import desktop
 from i18n import LANGUAGES, localizer, t
 from themes import Themes
+from desktop_widgets import default_target, match_defaults
 
 
 class DesktopIntegration(unittest.TestCase):
@@ -159,6 +160,43 @@ class DesktopIntegration(unittest.TestCase):
             self.assertTrue(self.application.palette().color(QPalette.Text).isValid())
         themes.apply("missing-theme")
         self.assertEqual(self.application.palette(), themes.system_palette)
+
+    def test_drop_window_waits_for_default_device_and_does_not_send_twice(self):
+        window = self.window()
+        target = default_target("localsend", "ls:stable", "Receiver")
+        window.configure({"DefaultDevices": [target], "DragFloatWindow": True})
+        self.until(lambda: window.settings.get("DragFloatWindow"))
+        self.assertTrue(window.drop_window.isVisible())
+        payload = self.work / "猫.txt"
+        payload.write_text("Linux drop window fixture")
+        from PySide6.QtCore import QUrl
+        with patch.object(window, "post") as post:
+            window.drop_items([QUrl.fromLocalFile(str(payload)).toString()])
+            self.assertIsNotNone(window.pending_drop)
+            window.handle_event(dict(event="peer", protocol="localsend", id="ls:stable", name="Renamed receiver"))
+            window.handle_event(dict(event="peer", protocol="localsend", id="ls:stable", name="Renamed again"))
+            sends = [call.args[0] for call in post.call_args_list if call.args[0].get("do") == "send"]
+            self.assertEqual(len(sends), 1)
+            self.assertEqual((sends[0]["peer"], sends[0]["files"]), ("ls:stable", [str(payload)]))
+            self.assertIsNone(window.pending_drop)
+
+    def test_default_name_collision_never_auto_sends_and_clipboard_adds_items(self):
+        target = default_target("quickshare", "qs:unused", "Phone")
+        resolved, waiting, ambiguous = match_defaults([target], [("qs:one", "Phone", "quickshare"), ("qs:two", "phone", "quickshare")])
+        self.assertEqual((resolved, waiting, ambiguous), ([], [], [target]))
+        window = self.window()
+        window.configure({"DefaultDevices": [target]})
+        self.until(lambda: bool(window.settings.get("DefaultDevices")))
+        for peer in ("qs:one", "qs:two"):
+            window.handle_event(dict(event="peer", protocol="quickshare", id=peer, name="Phone"))
+        self.application.clipboard().setText("https://example.org/linux")
+        window.paste_items()
+        self.assertEqual(window.files.item(0).text(), "https://example.org/linux")
+        with patch.object(window, "post") as post:
+            window.drop_items(["https://example.org/linux"])
+            self.assertFalse(any(c.args[0].get("do") == "send" for c in post.call_args_list))
+            self.assertIsNone(window.pending_drop)
+        self.assertEqual(window.status.text(), t("默认设备存在同名冲突；请选择设备后手动发送。"))
 
 
 class AutostartIntegration(unittest.TestCase):

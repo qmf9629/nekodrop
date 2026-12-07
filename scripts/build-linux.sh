@@ -56,5 +56,21 @@ cp linux/launcher.sh dist/nekodrop/nekodrop
 cp linux/radio.py dist/nekodrop/radio.py
 cp linux/requirements.txt dist/nekodrop/requirements.txt
 cp -a linux/packaging dist/nekodrop/
+nekodrop_ldc="${NEKODROP_LDC:-}"
+if [[ -z "$nekodrop_ldc" ]]; then
+  nekodrop_ldc="$(command -v ldc2 || true)"
+  if [[ -z "$nekodrop_ldc" && -x .tools/ldc2-1.43.0-linux-x86_64/bin/ldc2 ]]; then
+    nekodrop_ldc="$nekodrop_repo/.tools/ldc2-1.43.0-linux-x86_64/bin/ldc2"
+  fi
+fi
+if [[ -z "$nekodrop_ldc" ]] || ! command -v cargo >/dev/null 2>&1; then
+  printf '%s\n' 'The complete Linux build needs Rust 1.95+ and LDC (ldc2) for native Apple ID support.' >&2
+  exit 1
+fi
+export CARGO_HOME="${NEKODROP_CARGO_HOME:-$nekodrop_repo/.tools/cargo}"
+cargo build --release --locked --manifest-path build/linux-appleid/login/Cargo.toml
+cp build/linux-appleid/login/target/release/appleid dist/nekodrop/runtime/appleid/appleid
+"$nekodrop_ldc" -i -O2 -release -Ibuild/linux-appleid/native/provision -Ibuild/linux-appleid/native/logging \
+  -od=build/linux-appleid/nativeobj -of=dist/nekodrop/runtime/appleid/anisette-linux linux/appleid/anisette.d
 chmod +x dist/nekodrop/nekodrop dist/nekodrop/radio.py
 printf '\n%s\n' 'Built dist/nekodrop. Start with: ./dist/nekodrop/nekodrop'

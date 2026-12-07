@@ -22,8 +22,11 @@ from PySide6.QtWidgets import (
 )
 
 from desktop import autostart_enabled, set_autostart
+from apple_id import AppleIdDialog
+from desktop_widgets import DropWindow, Shortcuts, default_target, match_defaults
 from i18n import LANGUAGES, localizer, t
-from themes import Themes
+from themes import Themes, ThemeSurface, themes_home
+from theme_pack import read_pack
 
 ROOT = Path(__file__).resolve().parent.parent
 PROTOCOLS = {
@@ -113,18 +116,21 @@ class Window(QMainWindow):
         self.out_buffer = bytearray()
         self.error_buffer = bytearray()
         self.stopping = False
+        self.smoke = smoke
+        self.drop_window = None
+        self.pending_drop = None
         self.dialogs = []
         self.themes = Themes(QApplication.instance())
         self.appearance = None
         self.history_file = data_home() / "nekodrop/history.jsonl"
         self.history_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        central = QWidget()
+        central = ThemeSurface(self.themes)
         self.setCentralWidget(central)
         layout = QVBoxLayout(central)
         layout.setContentsMargins(28, 22, 28, 20)
         layout.setSpacing(16)
         heading = QHBoxLayout()
-        logo = QLabel()
+        logo = self.logo = QLabel()
         logo.setPixmap(QPixmap(str(ROOT / "nekodrop.png")).scaled(52, 52, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         heading.addWidget(logo)
         titles = QVBoxLayout()
@@ -166,6 +172,8 @@ class Window(QMainWindow):
         self.devices.setRootIsDecorated(False)
         self.devices.setSelectionMode(QTreeWidget.ExtendedSelection)
         self.devices.setAlternatingRowColors(True)
+        self.devices.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.devices.customContextMenuRequested.connect(self.device_menu)
         nearby_layout.addWidget(self.devices, 1)
         self.empty = QLabel("打开对方的分享页面，设备会出现在这里。")
         self.empty.setWordWrap(True)
@@ -183,8 +191,10 @@ class Window(QMainWindow):
         link = QPushButton("添加链接")
         link.clicked.connect(self.choose_url)
         clear = QPushButton("清空")
-        clear.clicked.connect(self.files.clear)
-        for button in (add, link, clear):
+        clear.clicked.connect(lambda: (self.cancel_default_send(), self.files.clear()))
+        paste = QPushButton("从剪贴板添加")
+        paste.clicked.connect(self.paste_items)
+        for button in (add, link, paste, clear):
             file_buttons.addWidget(button)
         send_layout.addLayout(file_buttons)
         self.send_button = QPushButton("发送到选中的设备")
@@ -260,6 +270,12 @@ class Window(QMainWindow):
         self.refresh = QTimer(self)
         self.refresh.timeout.connect(lambda: self.post({"do": "look", "on": True}))
         self.refresh.start(30000)
+        self.shortcuts = Shortcuts(self)
+        self.shortcuts.activated.connect(self.show_window)
+        self.shortcuts.status.connect(lambda text: self.log.append(html.escape(text)))
+        self.default_timer = QTimer(self)
+        self.default_timer.setSingleShot(True)
+        self.default_timer.timeout.connect(self.defaults_expired)
         localizer.widgets(self)
         localizer.widgets(menu)
         if not background or not self.tray.isVisible():
@@ -314,13 +330,16 @@ class Window(QMainWindow):
                 localizer.widgets(self.tray.contextMenu())
                 if status_source:
                     self.status.setText(t(status_source))
-                self.themes.apply(appearance[1])
+                self.apply_theme(appearance[1])
                 for peer, item in self.peers.items():
                     item.setText(1, t(PROTOCOLS.get(item.data(1, Qt.UserRole), (item.data(1, Qt.UserRole),))[0]))
             self.subtitle.setText(self.settings["DeviceName"] + " · Linux")
             self.visible_check.setChecked(self.settings.get("Discoverable", True))
             for name, (_, setting) in PROTOCOLS.items():
                 self.protocol_checks[name].setChecked(self.settings.get(setting, False))
+            if not self.smoke:
+                self.shortcuts.apply(self.settings.get("Hotkey", False), self.settings.get("HotkeyKeys", "Ctrl+Alt+N"))
+            self.sync_drop_window()
         elif kind == "peer":
             if key not in self.peers:
                 item = QTreeWidgetItem(self.devices)
@@ -331,7 +350,10 @@ class Window(QMainWindow):
             item.setData(1, Qt.UserRole, protocol)
             item.setText(1, t(PROTOCOLS.get(protocol, (protocol,))[0]))
             item.setToolTip(0, event.get("model", ""))
+            item.setData(0, Qt.UserRole + 1, event.get("kind", "default"))
+            item.setIcon(0, self.themes.icon(item.data(0, Qt.UserRole + 1)))
             self.empty.setVisible(False)
+            self.dispatch_defaults()
         elif kind == "peer_gone":
             item = self.peers.pop(key, None)
             if item:
@@ -467,6 +489,9 @@ class Window(QMainWindow):
         if not peers or not values:
             self.status.setText(t("选择要发送的项目和接收设备。"))
             return
+        self.send_payload(peers, values)
+
+    def send_payload(self, peers, values):
         urls = [value for value in values if value.startswith(("http://", "https://"))]
         files = [value for value in values if value not in urls]
         for item in peers:
@@ -479,11 +504,155 @@ class Window(QMainWindow):
                 self.post({"do": "send", "id": key, "peer": peer, field: payload})
         self.tabs.setCurrentIndex(1)
 
+    def device_menu(self, position):
+        item = self.devices.itemAt(position)
+        if item is None:
+            return
+        target = default_target(item.data(1, Qt.UserRole), item.data(0, Qt.UserRole), item.text(0))
+        if target is None:
+            return
+        defaults = list(self.settings.get("DefaultDevices", []))
+        menu = QMenu(self)
+        action = menu.addAction(t("取消默认设备" if target in defaults else "设为默认设备"))
+        if menu.exec(self.devices.viewport().mapToGlobal(position)) == action:
+            if target in defaults:
+                defaults.remove(target)
+            else:
+                defaults.append(target)
+            self.configure({"DefaultDevices": defaults})
+
+    def sync_drop_window(self):
+        if self.settings.get("DragFloatWindow", False):
+            if self.drop_window is None:
+                self.drop_window = DropWindow()
+                self.drop_window.opened.connect(self.show_window)
+                self.drop_window.dropped.connect(self.drop_items)
+                self.drop_window.disabled.connect(lambda: self.configure({"DragFloatWindow": False}))
+            count = len(self.settings.get("DefaultDevices", []))
+            self.drop_window.hint.setText(t("将发送到 {0} 个默认设备", count) if count else t("投递后在主窗口选择接收设备"))
+            localizer.widgets(self.drop_window)
+            self.drop_window.show()
+        elif self.drop_window is not None:
+            self.drop_window.stopping = True
+            self.drop_window.close()
+            self.drop_window.deleteLater()
+            self.drop_window = None
+        if self.pending_drop and self.pending_drop["targets"] != self.settings.get("DefaultDevices", []):
+            self.cancel_default_send()
+
+    def paste_items(self):
+        mime = QApplication.clipboard().mimeData()
+        values = [url.toString() for url in mime.urls()] if mime.hasUrls() else [mime.text().strip()]
+        self.add_items(values)
+
+    def add_items(self, values):
+        accepted = []
+        current = {self.files.item(i).text() for i in range(self.files.count())}
+        for value in values:
+            url = QUrl(value)
+            if url.isLocalFile() and regular_file(url.toLocalFile()):
+                value = str(Path(url.toLocalFile()).absolute())
+                self.add_files([value])
+            elif (url.isValid() and url.scheme() in ("http", "https") and url.host()
+                  and not any(c.isspace() or ord(c) < 32 for c in value)):
+                if value not in current:
+                    self.files.addItem(value)
+            else:
+                continue
+            current.add(value)
+            if value not in accepted:
+                accepted.append(value)
+        return accepted
+
+    def drop_items(self, values):
+        accepted = self.add_items(values)
+        self.show_window()
+        if not accepted:
+            self.status.setText(t("请选择普通文件；文件夹请先打包。"))
+            return
+        targets = list(self.settings.get("DefaultDevices", []))
+        if not targets:
+            self.tabs.setCurrentIndex(0)
+            return
+        self.cancel_default_send()
+        self.pending_drop = dict(values=accepted, targets=targets, dispatched=set(), sent=set())
+        self.default_timer.start(12000)
+        self.post({"do": "look", "on": True})
+        self.dispatch_defaults()
+
+    def dispatch_defaults(self):
+        pending = self.pending_drop
+        if not pending:
+            return
+        peers = [(peer, item.text(0), item.data(1, Qt.UserRole)) for peer, item in self.peers.items()]
+        for target in pending["targets"]:
+            if target in pending["dispatched"]:
+                continue
+            resolved, _, ambiguous = match_defaults([target], peers)
+            if ambiguous:
+                self.status.setText(t("默认设备存在同名冲突；请选择设备后手动发送。"))
+                pending["dispatched"].add(target)
+            elif resolved:
+                peer = resolved[0]
+                if peer not in pending["sent"]:
+                    self.send_payload([self.peers[peer]], pending["values"])
+                    pending["sent"].add(peer)
+                pending["dispatched"].add(target)
+        if len(pending["dispatched"]) == len(pending["targets"]):
+            self.cancel_default_send()
+        else:
+            self.status.setText(t("正在查找默认设备，最多等待 12 秒…"))
+
+    def defaults_expired(self):
+        self.cancel_default_send()
+        self.status.setText(t("部分默认设备不在线；文件保留在待发送列表。"))
+
+    def cancel_default_send(self):
+        self.pending_drop = None
+        self.default_timer.stop()
+
+    def apply_theme(self, key):
+        self.themes.apply(key)
+        image = self.themes.artwork("brandMark")
+        if image is None:
+            image = QPixmap(str(ROOT / "nekodrop.png"))
+        self.logo.setPixmap(image.scaled(52, 52, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        for item in self.peers.values():
+            item.setIcon(0, self.themes.icon(item.data(0, Qt.UserRole + 1)))
+        self.centralWidget().update()
+
+    def import_theme(self, path=None, confirm=False):
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self, t("导入主题"), "", "nekodrop (*.nekotheme *.nekotheme.json)")
+        if not path:
+            return None
+        try:
+            pack = read_pack(path)
+            if confirm and QMessageBox.question(self, t("导入主题"), t("安装并使用这个主题？")) != QMessageBox.Yes:
+                return None
+            key = self.themes.install(path)
+            self.appearance = None
+            self.configure({"Theme": key})
+            if pack.has_templates:
+                QMessageBox.information(self, t("主题兼容性"), t("颜色、图片、字体和静态样式已导入；此包中的 WPF 控件模板尚未转换为 Qt。"))
+            return key
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, t("无法导入主题"), str(error))
+            return None
+
     def show_settings(self):
         dialog = QDialog(self)
         dialog.setWindowTitle("nekodrop 设置")
-        dialog.resize(550, 360)
-        form = QFormLayout(dialog)
+        dialog.resize(690, 700)
+        if dialog.screen() is not None:
+            dialog.resize(690, min(700, int(dialog.screen().availableGeometry().height() * 0.85)))
+        outer = QVBoxLayout(dialog)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        form = QFormLayout(content)
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
         name = QLineEdit(self.settings.get("DeviceName", ""))
         folder = QLineEdit(self.settings.get("SaveFolder", ""))
         choose = QPushButton("选择…")
@@ -513,9 +682,84 @@ class Window(QMainWindow):
         startup.setChecked(autostart_enabled())
         form.addRow("语言", language)
         form.addRow("主题", theme)
+        theme_buttons = QHBoxLayout()
+        import_theme = QPushButton("导入主题")
+        remove_theme = QPushButton("删除主题")
+        theme_folder = QPushButton("主题文件夹")
+
+        def refresh_themes(key):
+            theme.clear()
+            for value, label in self.themes.choices(localizer.code):
+                theme.addItem(label, value)
+            theme.setCurrentIndex(max(0, theme.findData(key)))
+
+        def import_pack():
+            if (key := self.import_theme()) is not None:
+                refresh_themes(key)
+
+        def remove_pack():
+            key = theme.currentData()
+            if key and key not in self.themes.builtin_ids and QMessageBox.question(
+                    dialog, t("删除主题"), t("删除选中的自定义主题？")) == QMessageBox.Yes:
+                self.themes.remove(key)
+                if self.settings.get("Theme") == key:
+                    self.appearance = None
+                    self.configure({"Theme": ""})
+                refresh_themes("")
+
+        def open_themes():
+            themes_home().mkdir(parents=True, exist_ok=True, mode=0o700)
+            self.open_folder(str(themes_home()))
+
+        import_theme.clicked.connect(import_pack)
+        remove_theme.clicked.connect(remove_pack)
+        theme_folder.clicked.connect(open_themes)
+        theme.currentIndexChanged.connect(lambda: remove_theme.setEnabled(
+            bool(theme.currentData()) and theme.currentData() not in self.themes.builtin_ids))
+        remove_theme.setEnabled(bool(theme.currentData()) and theme.currentData() not in self.themes.builtin_ids)
+        for button in (import_theme, remove_theme, theme_folder):
+            theme_buttons.addWidget(button)
+        form.addRow("", theme_buttons)
         form.addRow("", startup)
+        hotkey = QCheckBox("启用全局快捷键")
+        hotkey.setChecked(self.settings.get("Hotkey", False))
+        keys = QLineEdit(self.settings.get("HotkeyKeys", "Ctrl+Alt+N"))
+        keys.setPlaceholderText("Ctrl+Alt+N")
+        form.addRow(hotkey, keys)
+        floating = QCheckBox("浮动投递窗口")
+        floating.setChecked(self.settings.get("DragFloatWindow", False))
+        form.addRow("", floating)
+        defaults = QListWidget()
+        defaults.setMaximumHeight(90)
+        for target in self.settings.get("DefaultDevices", []):
+            defaults.addItem(target.replace("\n", " · "))
+        clear_defaults = QPushButton("清除默认设备")
+        clear_defaults.clicked.connect(defaults.clear)
+        form.addRow("默认设备（右键设备设置）", defaults)
+        form.addRow("", clear_defaults)
+        hotspot = QCheckBox("允许 Quick Share 临时切换 Wi-Fi 以加速传输")
+        hotspot.setChecked(self.settings.get("QuickShareHotspot", False))
+        hotspot.setToolTip("可能暂时断开当前 Wi-Fi；传输结束后恢复。关闭时仍可通过蓝牙和局域网传输。")
+        form.addRow("", hotspot)
         form.addRow("AWDL 接口", iface)
-        form.addRow("Apple 身份目录", identity)
+        apple_row = QHBoxLayout()
+        apple_row.addWidget(identity, 1)
+        apple_login = QPushButton("登录 Apple ID")
+
+        def sign_in():
+            account = AppleIdDialog(ROOT / "runtime/appleid", identity.text(), self)
+            account.identity_ready.connect(lambda path: (identity.setText(path), self.configure({"AppleIdentity": path})))
+            self.dialogs.append(account)
+            try:
+                account.exec()
+            finally:
+                account.stop()
+                self.dialogs.remove(account)
+                account.deleteLater()
+
+        apple_login.clicked.connect(sign_in)
+        apple_row.addWidget(apple_login)
+        form.addRow("Apple 身份目录", apple_row)
         form.addRow("AirDrop 接收范围", receive)
         xiaomi = QPushButton("小米账号扫码登录")
         xiaomi.clicked.connect(lambda: self.post({"do": "xiaomi_login"}))
@@ -528,7 +772,7 @@ class Window(QMainWindow):
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
-        form.addRow(buttons)
+        outer.addWidget(buttons)
         localizer.widgets(dialog)
         if dialog.exec() == QDialog.Accepted:
             try:
@@ -538,7 +782,10 @@ class Window(QMainWindow):
                 self.status.setText(t("无法更新自启动：{0}", error))
             self.configure({"DeviceName": name.text().strip(), "SaveFolder": folder.text(), "Ask": ask.isChecked(),
                             "AwdlInterface": iface.text().strip(), "AppleIdentity": identity.text().strip(), "Receive": receive.currentText(),
-                            "Language": language.currentData(), "Theme": theme.currentData()})
+                            "Language": language.currentData(), "Theme": theme.currentData(),
+                            "QuickShareHotspot": hotspot.isChecked(), "Hotkey": hotkey.isChecked(),
+                            "HotkeyKeys": keys.text().strip(), "DragFloatWindow": floating.isChecked(),
+                            "DefaultDevices": self.settings.get("DefaultDevices", []) if defaults.count() else []})
 
     @staticmethod
     def relay_endpoint(protocol, peer, name):
@@ -645,6 +892,11 @@ class Window(QMainWindow):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
+        urls = event.mimeData().urls()
+        if len(urls) == 1 and urls[0].isLocalFile() and urls[0].toLocalFile().lower().endswith((".nekotheme", ".nekotheme.json")):
+            self.import_theme(urls[0].toLocalFile(), confirm=True)
+            event.acceptProposedAction()
+            return
         local = []
         for url in event.mimeData().urls():
             if url.isLocalFile():
@@ -673,6 +925,14 @@ class Window(QMainWindow):
             return
         self.stopping = True
         self.refresh.stop()
+        self.cancel_default_send()
+        self.shortcuts.stop()
+        for dialog in list(self.dialogs):
+            if hasattr(dialog, "stop"):
+                dialog.stop()
+        if self.drop_window is not None:
+            self.drop_window.stopping = True
+            self.drop_window.close()
         self.post({"do": "quit"})
         if not self.backend.waitForFinished(7000):
             self.backend.kill()
@@ -687,8 +947,18 @@ def main():
     parser.add_argument("--background", action="store_true")
     parser.add_argument("--backend", type=Path, default=ROOT / "nekodrop-backend")
     parser.add_argument("--smoke-test", action="store_true", help="Render and close without network workers")
+    parser.add_argument("--validate-theme", type=Path, help="Validate a Theme Pack v2 without starting the desktop")
     parser.add_argument("files", nargs="*")
     args = parser.parse_args()
+    if args.validate_theme:
+        try:
+            pack = read_pack(args.validate_theme)
+            print(json.dumps(dict(id=pack.definition["id"], assets=len(pack.assets), fonts=len(pack.fonts),
+                                  wpf_templates=pack.has_templates)))
+            return 0
+        except (OSError, ValueError) as error:
+            print(str(error), file=sys.stderr)
+            return 1
     args.files = [str(Path(path).absolute()) for path in args.files]
     app = QApplication([sys.argv[0]])
     localizer.use("auto")

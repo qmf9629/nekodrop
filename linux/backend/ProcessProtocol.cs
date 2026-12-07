@@ -33,8 +33,10 @@ sealed class ProcessProtocol(string protocol, string script, Func<Settings, bool
             var lan = protocol is "quickshare" or "huawei" ? LocalAddress() : null;
             var next = enabled(settings) ? JsonSerializer.Serialize(new {
                 settings.DeviceName, settings.SaveFolder, Address = lan?.Address, Prefix = lan?.Prefix,
+                QuickShare = protocol == "quickshare" ? new { settings.QuickShareHotspot, settings.AwdlInterface } : null,
                 AirDrop = protocol == "airdrop" ? new { settings.Ask, settings.Discoverable, settings.AwdlInterface,
-                    settings.ServiceId, settings.MediaFormat, settings.AppleIdentity, settings.Receive } : null }) : "";
+                    settings.ServiceId, settings.MediaFormat, settings.AppleIdentity, settings.Receive,
+                    IdentityRevision = IdentityRevision(settings.AppleIdentity) } : null }) : "";
             if (next == key && worker is { HasExited: false }) return;
             // Network/identity changes wait for in-flight transfers. Turning a
             // protocol off is still immediate and cancels those transfers.
@@ -69,15 +71,23 @@ sealed class ProcessProtocol(string protocol, string script, Func<Settings, bool
             }
             else if (protocol is "quickshare" or "huawei")
             {
-                if (lan is null)
+                if (lan is null && protocol == "huawei")
                 {
                     State(false, "No LAN address with a default gateway");
                     return;
                 }
-                start.ArgumentList.Add("--address"); start.ArgumentList.Add(lan.Value.Address);
+                if (lan is not null)
+                {
+                    start.ArgumentList.Add("--address"); start.ArgumentList.Add(lan.Value.Address);
+                }
+                if (protocol == "quickshare")
+                {
+                    start.Environment["NEKODROP_AWDL_INTERFACE"] = settings.AwdlInterface;
+                    if (settings.QuickShareHotspot) start.ArgumentList.Add("--hotspot");
+                }
                 if (protocol == "huawei")
                 {
-                    start.ArgumentList.Add("--prefix"); start.ArgumentList.Add(lan.Value.Prefix.ToString());
+                    start.ArgumentList.Add("--prefix"); start.ArgumentList.Add(lan!.Value.Prefix.ToString());
                 }
             }
             try
@@ -148,6 +158,12 @@ sealed class ProcessProtocol(string protocol, string script, Func<Settings, bool
         }
     }
     public void Look(bool on) { looking = on; Post(new JsonObject { ["do"] = "look", ["on"] = on }); }
+    static string IdentityRevision(string folder)
+    {
+        if (folder.Length == 0) return "";
+        return string.Join(":", new[] { "certificate.der", "validation_record.cms", "contact_hashes.txt", "hashes.txt" }
+            .Select(name => File.GetLastWriteTimeUtc(Path.Combine(folder, name)).Ticks));
+    }
     public void Answer(string id, bool accept) => Post(new JsonObject { ["do"] = "answer", ["id"] = id, ["accept"] = accept });
     public void Cancel(string id) => Post(new JsonObject { ["do"] = "cancel", ["id"] = id });
     public void SendFiles(string id, string peer, IReadOnlyList<string> files) => Send(id, new JsonObject {

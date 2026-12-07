@@ -310,6 +310,46 @@ class ProtocolIntegration(unittest.TestCase):
         self.assertFalse(any(e.get("event") == "protocol_state" and e.get("detail") == "Worker started" for e in observed))
         self.assertFalse(any(e.get("event") == "fatal" for e in observed), observed)
 
+    def test_quickshare_linux_wrapper_starts_via_host_and_stops_all_children(self):
+        # A missing system bus exercises the actual LAN fallback without starting
+        # radio discovery or changing the user's NetworkManager connection.
+        self.env["DBUS_SYSTEM_BUS_ADDRESS"] = "unix:path=/nonexistent-nekodrop-test-bus"
+        with socket.socket() as probe:
+            try:
+                probe.bind(("0.0.0.0", 53318))
+            except OSError:
+                self.skipTest("Quick Share port is owned by another application")
+        process = self.backend({"QuickShareOn": True})
+        ready = process.until(lambda e: e.get("event") == "qs-bt-ready")
+        self.assertGreater(ready["port"], 0)
+        self.assertEqual(ready["protocol"], "quickshare")
+        process.post({"do": "set", "settings": {"QuickShareOn": False}})
+        process.until(lambda e: e.get("event") == "settings" and not e["settings"]["QuickShareOn"])
+        # The bridge's RFCOMM receive proxy must be gone after disabling it.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                connection = socket.create_connection(("127.0.0.1", ready["port"]), timeout=0.2)
+            except OSError:
+                break
+            connection.close()
+            time.sleep(0.05)
+        else:
+            self.fail("Quick Share worker did not close its receive listener")
+
+    def test_desktop_settings_validate_on_load_as_well_as_updates(self):
+        process = self.backend({})
+        for changes in ({"HotkeyKeys": None}, {"DefaultDevices": ["bad"]}, {"AwdlInterface": "../wlan0"}):
+            process.post({"do": "set", "settings": changes})
+            process.until(lambda e: e.get("event") == "error")
+        process.close()
+        config = self.work / "config/nekodrop/settings.json"
+        config.write_text(json.dumps(dict(DeviceName="test", SaveFolder=str(self.work), DefaultDevices=None)))
+        invalid = JsonProcess([str(DIST / "nekodrop-backend")], self.env)
+        self.addCleanup(invalid.close)
+        fatal = invalid.until(lambda e: e.get("event") == "fatal")
+        self.assertIn("desktop integration", fatal["detail"])
+
     def test_airdrop_linux_worker_transfers_over_real_loopback_tls(self):
         receiver_dir = self.work / "receiver"
         sender_dir = self.work / "sender"

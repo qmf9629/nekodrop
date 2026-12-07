@@ -30,7 +30,7 @@ static class Program
             return result;
         }
         Settings settings;
-        try { settings = Settings.Load(); LinuxRelay.Validate(settings); }
+        try { settings = Settings.Load(); settings.Validate(); }
         catch (Exception e) when (e is JsonException or IOException or ArgumentException)
         {
             Emit(new JsonObject { ["event"] = "fatal", ["detail"] = "Cannot load settings: " + e.Message });
@@ -54,7 +54,7 @@ static class Program
                 () => Readiness.Yes, () => new XiaomiShareEngine(), Resident: true),
             new("xiaomi-lyra", s => s.XiaomiShareOn, XiaomiLyraShareEngine.IsPeer, XiaomiLyraShareEngine.IsRequest,
                 () => Readiness.Yes, () => new XiaomiLyraShareEngine()),
-            Worker("quickshare", "quickshare/quickshare-bridge.py", s => s.QuickShareOn, "qs:", "qr:", true),
+            Worker("quickshare", "bluetooth/quickshare-linux.py", s => s.QuickShareOn, "qs:", "qr:", true),
             Worker("huawei", "huaweishare/huaweishare-bridge.py", s => s.HuaweiShareOn, "hw:", "hr:"),
             Worker("airdrop", "airdrop/linux-engine.py", s => s.AirDropOn, "", "", true),
         ]);
@@ -131,9 +131,7 @@ static class Program
                             var merged = JsonSerializer.SerializeToNode(settings)!.AsObject();
                             foreach (var entry in (command["settings"] as JsonObject) ?? []) merged[entry.Key] = entry.Value?.DeepClone();
                             var candidate = merged.Deserialize<Settings>() ?? throw new JsonException("Invalid settings");
-                            if (string.IsNullOrWhiteSpace(candidate.DeviceName) || !Path.IsPathRooted(candidate.SaveFolder))
-                                throw new ArgumentException("Use a device name and an absolute receive folder");
-                            LinuxRelay.Validate(candidate);
+                            candidate.Validate();
                             Directory.CreateDirectory(candidate.SaveFolder);
                             candidate.Save();
                             settings = candidate;

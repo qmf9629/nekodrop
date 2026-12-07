@@ -15,12 +15,17 @@ public sealed class Settings
     public bool LocalSendOn { get; set; }
     public bool XiaomiShareOn { get; set; }
     public bool QuickShareOn { get; set; }
+    public bool QuickShareHotspot { get; set; }
     public bool HuaweiShareOn { get; set; }
     public bool MtaOn { get; set; }
     public bool AirDropOn { get; set; } = true;
     public bool Ask { get; set; } = true;
     public string Language { get; set; } = "auto";
     public string Theme { get; set; } = "";
+    public bool Hotkey { get; set; }
+    public string HotkeyKeys { get; set; } = "Ctrl+Alt+N";
+    public bool DragFloatWindow { get; set; }
+    public List<string> DefaultDevices { get; set; } = [];
     public bool RelayOn { get; set; }
     public List<RelayRuleData> RelayRules { get; set; } = [];
     public string ServiceId { get; set; } = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(6)).ToLowerInvariant();
@@ -34,6 +39,22 @@ public sealed class Settings
     public static string FilePath => Path.Combine(ConfigHome, "nekodrop", "settings.json");
     public static Settings Load() => File.Exists(FilePath)
         ? JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new() : new();
+
+    public void Validate()
+    {
+        if (string.IsNullOrWhiteSpace(DeviceName) || DeviceName.Length > 128 || DeviceName.Any(char.IsControl) ||
+            string.IsNullOrWhiteSpace(SaveFolder) || !Path.IsPathRooted(SaveFolder))
+            throw new ArgumentException("Use a device name and an absolute receive folder");
+        if (Language is null || Theme is null || AppleIdentity is null ||
+            !System.Text.RegularExpressions.Regex.IsMatch(AwdlInterface ?? "", @"\A[A-Za-z0-9_.-]{1,15}\z") ||
+            Receive is not ("everyone" or "contacts") || MediaFormat is not ("compatible" or "original"))
+            throw new ArgumentException("Invalid Linux protocol settings");
+        if (HotkeyKeys is null || HotkeyKeys.Length > 80 || HotkeyKeys.Any(char.IsControl) ||
+            DefaultDevices is null || DefaultDevices.Count > 100 ||
+            DefaultDevices.Any(t => t is null || t.Length > 1024 || t.Split('\n') is not [ { Length: > 0 }, { Length: > 0 }, { Length: > 0 } ]))
+            throw new ArgumentException("Invalid desktop integration settings");
+        LinuxRelay.Validate(this);
+    }
 
     public void Save()
     {

@@ -14,6 +14,9 @@ PINS = {
     "owl": ("https://github.com/seemoo-lab/owl.git", "da255a70f221784c836d943dd3f243bc798f223b"),
     "quickshare-cli": ("https://github.com/adityatelange/quickshare-cli-py.git", "891c73b88720587470cec602bfe5a9cc321ef25a"),
     "androp": ("https://github.com/TakeruF/androp.git", "e16323d9adfc14af0683b5e8f602a14760516e45"),
+    "wirdrop": ("https://github.com/JungyoKim/WirDrop.git", "7c5308ca7fb9ee3d375e4c4ca93f7f9d6a7542a6"),
+    "provision": ("https://github.com/Dadoum/Provision.git", "7717ce1f7b3c9779fe9982005d07b6665071a239"),
+    "slf4d": ("https://github.com/andrewlalis/slf4d.git", "06f1c916387690c74816e8f0c7442681cd7c7242"),
 }
 
 
@@ -91,6 +94,9 @@ def main():
     copy(sources["androp"] / "LICENSE", huawei / "LICENSE.androp.txt")
     copy(sources["androp"] / "NOTICE.en.md", huawei / "NOTICE.androp.md")
     copy(REPO / "linux/frontend", output / "frontend")
+    run(sys.executable, REPO / "scripts/stage-appleid-linux.py", "--wirdrop", sources["wirdrop"],
+        "--provision", sources["provision"], "--logging", sources["slf4d"],
+        "--build", REPO / "build/linux-appleid", "--runtime", runtime / "appleid")
     copy(REPO / "app/client/Locales", output / "frontend/locales")
     for theme in (REPO / "app/client/Themes").glob("*.nekotheme"):
         copy(theme, output / "frontend/themes" / theme.name)
@@ -108,7 +114,9 @@ def main():
         netutils = staged / "upstream/owl/daemon/netutils.c"
         text = netutils.read_text()
         text = text.replace("struct nl_addr *nl_ipaddr, *nl_llcaddr;", "struct nl_addr *nl_ipaddr = NULL, *nl_llcaddr = NULL;")
+        text = text.replace("struct nl_addr *nl_ipaddr;", "struct nl_addr *nl_ipaddr = NULL;")
         text = text.replace("struct nl_msg *m;", "struct nl_msg *m = NULL;")
+        text = text.replace("struct nl_cb *cb;", "struct nl_cb *cb = NULL;")
         netutils.write_text(text)
     print(f"Linux engines staged in {runtime}")
 
