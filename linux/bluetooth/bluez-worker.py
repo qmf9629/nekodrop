@@ -10,7 +10,7 @@ import json
 import sys
 
 from bleak import BleakClient, BleakScanner
-from dbus_fast import BusType, DBusError, PropertyAccess, Variant
+from dbus_fast import BusType, DBusError, Message, MessageType, PropertyAccess, Variant
 from dbus_fast.aio import MessageBus
 from dbus_fast.service import ServiceInterface, dbus_property, method
 
@@ -157,13 +157,48 @@ class Worker:
         self.scan_lock = asyncio.Lock()
         self.gatt_lock = asyncio.Lock()
         self.client_locks = {}
+        self.lost = asyncio.Event()
+        self.disconnect_task = None
+
+    def changed(self, message):
+        if message.message_type != MessageType.SIGNAL:
+            return
+        body = message.body
+        if (message.interface == 'org.freedesktop.DBus' and message.member == 'NameOwnerChanged'
+                and len(body) == 3 and body[0] == 'org.bluez' and body[1]):
+            self.lost.set()
+        elif (message.interface == 'org.freedesktop.DBus.Properties' and message.member == 'PropertiesChanged'
+              and message.path == self.adapter and len(body) == 3 and body[0] == 'org.bluez.Adapter1'
+              and 'Powered' in body[1] and not body[1]['Powered'].value):
+            self.lost.set()
+        elif (message.interface == 'org.freedesktop.DBus.ObjectManager' and message.member == 'InterfacesRemoved'
+              and len(body) == 2 and body[0] == self.adapter and 'org.bluez.Adapter1' in body[1]):
+            self.lost.set()
+
+    async def disconnected(self, bus):
+        try:
+            await bus.wait_for_disconnect()
+        except Exception:
+            pass
+        self.lost.set()
 
     async def setup(self):
         async with self.setup_lock:
             if self.bus is not None:
                 return
+            self.adapter, self.interfaces = None, {}
             bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
             try:
+                bus.add_message_handler(self.changed)
+                for rule in (
+                    "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'",
+                    "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='org.bluez.Adapter1'",
+                    "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesRemoved'",
+                ):
+                    reply = await bus.call(Message(destination='org.freedesktop.DBus', path='/org/freedesktop/DBus',
+                                                   interface='org.freedesktop.DBus', member='AddMatch', signature='s', body=[rule]))
+                    if reply.message_type == MessageType.ERROR:
+                        raise RuntimeError('Could not monitor BlueZ connection changes')
                 info = await bus.introspect("org.bluez", "/")
                 obj = bus.get_proxy_object("org.bluez", "/", info)
                 objects = await obj.get_interface("org.freedesktop.DBus.ObjectManager").call_get_managed_objects()
@@ -176,6 +211,7 @@ class Worker:
                 info = await bus.introspect("org.bluez", self.adapter)
                 self.proxy = bus.get_proxy_object("org.bluez", self.adapter, info)
                 self.bus = bus
+                self.disconnect_task = asyncio.create_task(self.disconnected(bus))
             except BaseException:
                 bus.disconnect()
                 raise
@@ -316,17 +352,30 @@ class Worker:
                 self.bus.unexport(char.path)
 
     async def close(self):
-        if self.scanner is not None:
-            await self.scanner.stop()
-        for client in self.clients.values():
-            await client.disconnect()
-        if self.bus is not None:
-            self.bus.disconnect()  # BlueZ removes registrations when this connection closes.
+        async def cleanup():
+            operations = [client.disconnect() for client in self.clients.values()]
+            if self.scanner is not None:
+                operations.append(self.scanner.stop())
+            await asyncio.gather(*operations, return_exceptions=True)
+        try:
+            await asyncio.wait_for(cleanup(), 2)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            if self.bus is not None:
+                self.bus.disconnect()  # BlueZ removes registrations when this connection closes.
+            if self.disconnect_task is not None:
+                self.disconnect_task.cancel()
+                await asyncio.gather(self.disconnect_task, return_exceptions=True)
 
 
 async def main():
     worker = Worker()
     active = set()
+    reader = asyncio.StreamReader(limit=1024 * 1024 + 1)
+    transport, _ = await asyncio.get_running_loop().connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
+    disconnected = asyncio.create_task(worker.lost.wait())
+    reading = None
 
     async def run(command):
         try:
@@ -336,17 +385,32 @@ async def main():
             emit(id=command.get("id"), error=f"{type(error).__name__}: {error}")
 
     try:
-        while line := await asyncio.to_thread(sys.stdin.readline):
+        while True:
+            reading = asyncio.create_task(reader.readline())
+            done, _ = await asyncio.wait((reading, disconnected), return_when=asyncio.FIRST_COMPLETED)
+            if disconnected in done:
+                print('BlueZ connection changed; restarting Bluetooth worker', file=sys.stderr, flush=True)
+                break
             try:
+                line = await reading
+                if not line:
+                    break
                 if len(line) > 1024 * 1024:
                     raise ValueError("Oversized Bluetooth command")
                 command = json.loads(line)
+                if not isinstance(command, dict) or not isinstance(command.get('method'), str):
+                    raise ValueError('Bluetooth command must be an object with a method')
                 task = asyncio.create_task(run(command))
                 active.add(task)
                 task.add_done_callback(active.discard)
             except (ValueError, TypeError) as error:
                 emit(error=str(error))
     finally:
+        if reading is not None:
+            reading.cancel()
+        disconnected.cancel()
+        await asyncio.gather(*(task for task in (reading, disconnected) if task is not None), return_exceptions=True)
+        transport.close()
         for task in list(active):
             task.cancel()
         await asyncio.gather(*active, return_exceptions=True)

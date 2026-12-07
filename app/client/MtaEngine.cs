@@ -162,6 +162,12 @@ public sealed class MtaEngine : IShareProtocol
             stopAdv = !wantAdv && wasAdv;
             startScan = wantScan && !wasScan;
             stopScan = !wantScan && wasScan;
+#if LINUX
+            // A laptop may start with Bluetooth blocked or resume after BlueZ
+            // has restarted. The Linux host reapplies settings periodically.
+            startAdv |= wantAdv && _g8881 is null && !_rxStarting;
+            startScan |= wantScan && _watcher is null;
+#endif
             clearPeers = !_enabled;
         }
         if (stopAdv) StopReceiver();
@@ -597,6 +603,9 @@ public sealed class MtaEngine : IShareProtocol
             _rxStarting = true;
         }
         bool cancelledMidFlight = false;
+#if LINUX
+        GattServiceProvider? pending8881 = null, pending9999 = null;
+#endif
         try
         {
             var adapter = await BluetoothAdapter.GetDefaultAsync();
@@ -609,7 +618,13 @@ public sealed class MtaEngine : IShareProtocol
             RefreshRxKey(busy: false);
 
             var r8881 = await GattServiceProvider.CreateAsync(UuidAdv8881);
+#if LINUX
+            pending8881 = r8881.ServiceProvider;
+#endif
             var r9999 = await GattServiceProvider.CreateAsync(UuidSvc9999);
+#if LINUX
+            pending9999 = r9999.ServiceProvider;
+#endif
             if (r8881.Error != BluetoothError.Success || r9999.Error != BluetoothError.Success)
             {
                 Say($"GattServiceProvider failed: 8881={r8881.Error}, 9999={r9999.Error}");
@@ -663,6 +678,9 @@ public sealed class MtaEngine : IShareProtocol
                     _g8881 = g8881;
                     _g9999 = g9999;
                     _c9895 = c9895;
+#if LINUX
+                    pending8881 = pending9999 = null; // Owned by StopReceiver now.
+#endif
                 }
             }
             if (!stillWanted)
@@ -701,9 +719,16 @@ public sealed class MtaEngine : IShareProtocol
         catch (Exception e)
         {
             Say($"StartReceiver failed: {e.GetType().Name}: {e.Message}");
+#if LINUX
+            StopReceiver();
+#endif
         }
         finally
         {
+#if LINUX
+            try { pending8881?.StopAdvertising(); } catch (Exception) { }
+            try { pending9999?.StopAdvertising(); } catch (Exception) { }
+#endif
             bool retry;
             lock (_lock)
             {
