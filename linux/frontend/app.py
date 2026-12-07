@@ -32,6 +32,7 @@ from plugins import PluginsDialog
 from device_views import Grid, Radar, hub_kind
 from history import HistoryView, paths as history_paths
 from media import FileActions, Media
+from clash import ClashLink
 
 ROOT = Path(__file__).resolve().parent.parent
 PROTOCOLS = {
@@ -138,6 +139,7 @@ class Window(QMainWindow):
         self.themes = Themes(QApplication.instance())
         self.media = Media(self)
         self.identity_refresh = IdentityRefresh(ROOT / "runtime/appleid", self)
+        self.clash = ClashLink(ROOT, self)
         self.identity_refresh.updated.connect(lambda _: self.post({"do": "get"}))
         self.appearance = None
         self.history_file = data_home() / "nekodrop/history.jsonl"
@@ -275,6 +277,9 @@ class Window(QMainWindow):
         self.status.setWordWrap(True)
         self.status.setObjectName("muted")
         self.identity_refresh.status.connect(self.status.setText)
+        self.clash.status.connect(self.status.setText)
+        if not smoke:
+            QTimer.singleShot(0, self.clash.start)
         self.media.status.connect(self.status.setText)
         bottom.addWidget(self.status, 1)
         open_folder = QPushButton("打开接收文件夹")
@@ -962,6 +967,9 @@ class Window(QMainWindow):
         plugin_manager = QPushButton("插件与商店")
         plugin_manager.clicked.connect(lambda: self.show_plugins())
         form.addRow("", plugin_manager)
+        clash = QPushButton('Clash TUN 联动')
+        clash.clicked.connect(lambda: self.clash.settings(dialog))
+        form.addRow('', clash)
         radio_note = QLabel("AirDrop 需要启动 AWDL 系统服务。无线接口、频道及恢复方法见 Linux 使用文档。")
         radio_note.setWordWrap(True)
         form.addRow(radio_note)
@@ -1129,6 +1137,7 @@ class Window(QMainWindow):
             return
         self.stopping = True
         self.identity_refresh.stop()
+        self.clash.stop()
         self.media.stop()
         self.refresh.stop()
         self.cancel_default_send()

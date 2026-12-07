@@ -95,6 +95,7 @@ def main():
     copy(sources["androp"] / "LICENSE", huawei / "LICENSE.androp.txt")
     copy(sources["androp"] / "NOTICE.en.md", huawei / "NOTICE.androp.md")
     copy(REPO / "linux/frontend", output / "frontend")
+    copy(REPO / "linux/integration", runtime / "integration")
     run(sys.executable, REPO / "scripts/stage-plugins-linux.py")
     copy(REPO / "linux/plugins", runtime / "plugins")
     slirp = REPO / "build/linux-slirp-source"

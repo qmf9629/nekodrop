@@ -88,6 +88,21 @@ class DesktopIntegration(unittest.TestCase):
         saved = json.loads((self.work / "config/nekodrop/settings.json").read_text())
         self.assertEqual((saved["Language"], saved["Theme"]), ("zh", "ink"))
 
+    def test_clash_settings_save_without_enabling_the_host_controller(self):
+        window = self.window()
+        def save_dialog():
+            dialog = self.application.activeModalWidget()
+            fields = dialog.findChildren(QLineEdit)
+            fields[0].setText(str(self.work / 'controller.sock'))
+            fields[1].setText(sys.executable)
+            dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Save).click()
+        QTimer.singleShot(30, save_dialog)
+        window.clash.settings(window)
+        stored = window.clash.load()
+        self.assertFalse(stored['enabled'])
+        self.assertEqual(stored['socket'], str(self.work / 'controller.sock'))
+        self.assertEqual(window.clash.process.processId(), 0)
+
     def test_plugin_manager_requires_consent_and_installs_disabled(self):
         from package import pack, data_home
         os.environ["NEKODROP_BACKEND"] = str(DIST / "nekodrop-backend")

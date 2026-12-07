@@ -20,8 +20,9 @@ static class Program
         Console.OutputEncoding = new UTF8Encoding(false);
         if (args.FirstOrDefault() == "--network-info")
         {
-            var lan = LinuxNetwork.LocalAddress();
-            Console.WriteLine(JsonSerializer.Serialize(new { address = lan?.Address, prefix = lan?.Prefix }));
+            var lan = LinuxNetwork.LocalCandidate();
+            Console.WriteLine(JsonSerializer.Serialize(new { address = lan?.Address, prefix = lan?.Prefix,
+                name = lan?.Interface, physical = lan?.Physical ?? false, default_route = lan is { Metric: < long.MaxValue } }));
             return 0;
         }
         if (args.FirstOrDefault() == "--read-received-text")

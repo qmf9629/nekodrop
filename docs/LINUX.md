@@ -225,6 +225,12 @@ Quick Share 注册 BlueZ Profile、GATT、BLE 广播；无 LAN 仍可使用蓝�
 
 relay 事件报告 sending、sent、declined、failed、cancelled 或 kept。转发使用普通 send 事件更新进度和历史。
 
+### Clash / Mihomo TUN 联动
+
+设置中的“Clash TUN 联动”默认关闭。使用代理核心已有的 external-controller-unix，填写本机 UNIX 套接字及实际核心 ELF 路径；控制器通过 SO_PEERCRED 与 /proc/PID/exe 校验已连接的对端，再发送请求。路径不可访问或不匹配则停止，不回退为未经验证的 TCP 控制器。不修改代理配置文件，也不启动代理核心。若需要令牌，使用桌面 Secret Service 加密保存。
+
+启用后跟随具有默认路由的物理 LAN 接口，每两秒核对一次；没有物理出口、关闭联动或退出时恢复之前的 interface-name。更改前原子保存私有租约，异常退出后重启同一控制器可恢复；用户手动选择其他出口后关闭联动时保留其选择。恢复失败保留租约并提示，切换控制器前必须先完成恢复。Linux 不使用 Windows 命名管道或注册表，不自动发现 FlClash/Verge 安装目录。已用真实 UNIX HTTP 对端验证切换、异常恢复、手动覆盖保护、退出和令牌加密；另以校验官方 SHA-256 的 Mihomo 1.19.34 独立进程实际验证接口 GET/PATCH、租约恢复及不改配置文件，测试中 TUN 和所有代理监听均关闭。用户现有代理尚未启用联动。
+
 ## 验证
 
 ```bash

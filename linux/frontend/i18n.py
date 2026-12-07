@@ -13,6 +13,18 @@ LANGUAGES = {"auto": "System / 系统", "zh": "简体中文", "en": "English",
 
 # source: (English fallback, optional key in app/client/Locales/*.json)
 STRINGS = {
+    "Clash TUN 联动": ("Clash TUN switching", "store.item.clash"),
+    "启用 Clash TUN 联动": ("Enable Clash TUN switching", None),
+    "控制器 UNIX 套接字": ("Controller UNIX socket", None),
+    "代理核心程序": ("Proxy core executable", None),
+    "控制器令牌（可选）": ("Controller token (optional)", None),
+    "通过本机 UNIX 控制器跟随物理网络接口；关闭联动或退出时恢复原设置。需要在代理中配置 external-controller-unix。":
+        ("Follow the physical network interface through a local UNIX controller and restore the previous setting when disabled or closed. Configure external-controller-unix in your proxy.", None),
+    "Clash 联动无法启动。": ("Clash integration could not start.", None),
+    "Clash 已跟随网络接口：{0}": ("Clash is following network interface: {0}", None),
+    "Clash 已恢复原网络接口。": ("Clash restored its previous network interface.", None),
+    "Clash 正在等待本机控制器。": ("Clash is waiting for its local controller.", None),
+    "Clash 原接口恢复未完成，请重新连接控制器后重试。": ("Clash interface restoration is pending. Reconnect the controller and retry.", None),
     "接收确认": ("Receive confirmation", None),
     "自动接收 Apple 联系人": ("Automatically accept Apple contacts", None),
     "自动接收所有设备": ("Automatically accept everyone", None),

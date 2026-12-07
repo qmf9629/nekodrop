@@ -47,6 +47,9 @@ static class LinuxNetwork
     }
 
     public static (string Address, int Prefix)? LocalAddress(string? peerHint = null)
+        => LocalCandidate(peerHint) is { } selected ? (selected.Address, selected.Prefix) : null;
+
+    public static Candidate? LocalCandidate(string? peerHint = null)
     {
         Dictionary<string, long> routes;
         try { routes = DefaultRoutes(File.ReadAllLines("/proc/net/route")); }
@@ -74,7 +77,7 @@ static class LinuxNetwork
             }
         }
         catch (NetworkInformationException) { }
-        return Select(candidates, peerHint) is { } selected ? (selected.Address, selected.Prefix) : null;
+        return Select(candidates, peerHint);
     }
 
     public static int SelfTest()
