@@ -37,6 +37,14 @@ jobs:
           rustup default 1.95.0
       - name: Build the native Linux distribution
         run: bash scripts/build-linux.sh
+      - name: Permit user namespace integration tests on the disposable runner
+        run: |
+          # Ubuntu's unconfined-userns AppArmor restriction otherwise allows
+          # creation but strips capabilities during network namespace setup.
+          # This changes only the disposable CI VM, never the shipped app.
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - name: Test protocols, actual loopback transfers, radio library and desktop startup
         run: bash scripts/test-linux.sh
       - name: Archive the development build

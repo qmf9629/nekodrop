@@ -17,6 +17,10 @@ namespaces. Capabilities are cleared, no-new-privileges and seccomp are inherite
 by children, and namespace creation plus host-wide socket families are blocked.
 The host home, desktop/system D-Bus and display sockets are not mounted. Failure
 to create the sandbox stops the module; there is no unsandboxed fallback.
+Some Ubuntu AppArmor policies also deny capabilities while setting up an
+unprivileged network namespace. An administrator must permit the sandbox's
+namespace use on such systems. The app does not change that host policy.
+CI enables user namespace integration tests only on its disposable runners.
 
 Only the package and system runtime are readable. The module may write its own
 data and folders the user explicitly selected. Folder setting defaults must be
