@@ -2,7 +2,7 @@ name: linux
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, linux-port]
     paths: ['linux/**', 'app/client/**', 'installer/**', 'scripts/**', '.github/workflows/linux.yml']
   pull_request:
     paths: ['linux/**', 'app/client/**', 'installer/**', 'scripts/**', '.github/workflows/linux.yml']
@@ -28,7 +28,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake libev-dev libpcap-dev libnl-3-dev \
-            libnl-genl-3-dev libnl-route-3-dev openssl libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0
+            libnl-genl-3-dev libnl-route-3-dev openssl libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0 \
+            libglib2.0-bin desktop-file-utils
       - name: Build the native Linux distribution
         run: bash scripts/build-linux.sh
       - name: Test protocols, actual loopback transfers, radio library and desktop startup

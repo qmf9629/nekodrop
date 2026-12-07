@@ -20,6 +20,9 @@ public sealed class Settings
     public bool AirDropOn { get; set; } = true;
     public bool Ask { get; set; } = true;
     public string Language { get; set; } = "auto";
+    public string Theme { get; set; } = "";
+    public bool RelayOn { get; set; }
+    public List<RelayRuleData> RelayRules { get; set; } = [];
     public string ServiceId { get; set; } = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(6)).ToLowerInvariant();
     public string AwdlInterface { get; set; } = "awdl0";
     public string MediaFormat { get; set; } = "compatible";

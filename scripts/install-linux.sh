@@ -21,10 +21,9 @@ case "${1:---user}" in
     python3 - "$nekodrop_target/nekodrop" "$nekodrop_data/applications/io.github.qmf9629.nekodrop.desktop" <<'PY'
 import sys
 from pathlib import Path
-program = sys.argv[1].replace('\\', '\\\\').replace('"', '\\"').replace('`', '\\`').replace('$', '\\$').replace('%', '%%')
-Path(sys.argv[2]).write_text('[Desktop Entry]\nType=Application\nName=nekodrop\nComment=Share files with nearby devices\n'
-    'Comment[zh_CN]=与附近的设备分享文件\nExec="' + program + '" %F\nIcon=io.github.qmf9629.nekodrop\n'
-    'Terminal=false\nCategories=Network;FileTransfer;\nStartupNotify=true\nMimeType=application/octet-stream;\n')
+sys.path.insert(0, str(Path(sys.argv[1]).parent / 'frontend'))
+from desktop import desktop_entry
+Path(sys.argv[2]).write_text(desktop_entry(sys.argv[1]), encoding='utf-8')
 PY
     printf 'Installed desktop app to %s\n' "$nekodrop_target"
     ;;

@@ -199,6 +199,92 @@ class ProtocolIntegration(unittest.TestCase):
         settings = process.until(lambda e: e.get("event") == "settings")["settings"]
         self.assertEqual(settings["SaveFolder"], str(self.work / "received"))
 
+    def test_relay_rules_reject_ambiguous_or_invalid_sources_without_losing_settings(self):
+        process = self.backend({})
+        source = "localsend\nls:source\nSource"
+        target = "localsend\nls:target\nTarget"
+        rule = {"From": source, "To": target}
+        for invalid in (None, [None], [dict(From=source, To=source)], [rule, rule],
+                        [dict(From="localsend\nDisplay name\nSource", To=target)],
+                        [dict(From="quickshare\nqs:source\nSource", To=target)]):
+            with self.subTest(rules=invalid):
+                process.post({"do": "set", "settings": {"RelayRules": invalid}})
+                process.until(lambda e: e.get("event") == "error")
+                process.post({"do": "get"})
+                settings = process.until(lambda e: e.get("event") == "settings")["settings"]
+                self.assertEqual(settings["RelayRules"], [])
+
+    def test_relay_forwards_accepted_files_and_keeps_local_copy_on_every_outcome(self):
+        self.require_localsend_port()
+        received = []
+        outcome = [200]
+
+        class Receiver(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                if self.path.endswith("prepare-upload"):
+                    request = json.loads(body)
+                    answer = {"sessionId": "relay", "files": {key: "token" for key in request["files"]}}
+                    status = outcome[0]
+                else:
+                    received.append(body)
+                    answer, status = {}, 200
+                output = json.dumps(answer).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(output)))
+                self.end_headers()
+                self.wfile.write(output)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        rule = {"From": "localsend\nls:relay-source\nSource", "To": "localsend\nls:relay-target\nTarget"}
+        process = self.backend({"LocalSendOn": True, "Ask": True, "RelayOn": True, "RelayRules": [rule]})
+        for fingerprint in ("relay-source", "relay-target", "impostor"):
+            http("POST", "register", json_body={"alias": "Source" if fingerprint != "relay-target" else "Target",
+                "fingerprint": fingerprint, "protocol": "http", "port": server.server_port,
+                "deviceModel": "fixture", "version": "2.1"})
+            process.until(lambda e: e.get("event") == "peer" and e.get("id") == "ls:" + fingerprint)
+        payload = os.urandom(128 * 1024 + 3)
+        for scenario in ("sent", "declined", "disabled", "impostor", "unavailable"):
+            with self.subTest(scenario=scenario):
+                received.clear()
+                outcome[0] = 403 if scenario == "declined" else 200
+                active_rule = dict(rule)
+                if scenario == "unavailable":
+                    active_rule["To"] = "localsend\nls:not-here\nMissing"
+                process.post({"do": "set", "settings": {"RelayOn": True, "RelayRules": [active_rule]}})
+                process.until(lambda e: e.get("event") == "settings")
+                name = scenario + ".bin"
+                offer = {"info": {"alias": "Source", "fingerprint": "impostor" if scenario == "impostor" else "relay-source"},
+                         "files": {"file": {"fileName": name, "size": len(payload), "fileType": "application/octet-stream"}}}
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pending = pool.submit(http, "POST", "prepare-upload", json_body=offer)
+                    request = process.until(lambda e: e.get("event") == "asked")
+                    self.assertFalse(pending.done(), "A relay rule must not bypass receive confirmation")
+                    process.post({"do": "answer", "id": request["id"], "accept": True})
+                    status, session = pending.result(timeout=10)
+                self.assertEqual(status, 200)
+                if scenario == "disabled":
+                    process.post({"do": "set", "settings": {"RelayOn": False}})
+                    process.until(lambda e: e.get("event") == "settings")
+                query = urlencode({"sessionId": session["sessionId"], "fileId": "file", "token": session["files"]["file"]})
+                self.assertEqual(http("POST", "upload?" + query, payload)[0], 200)
+                process.until(lambda e: e.get("event") == "stored" and e.get("id") == request["id"])
+                if scenario != "impostor":
+                    expected = "kept" if scenario in ("disabled", "unavailable") else scenario
+                    relay = process.until(lambda e: e.get("event") == "relay" and e.get("state") == expected)
+                    self.assertEqual(relay.get("source") or relay["id"], request["id"])
+                else:
+                    time.sleep(0.1)
+                self.assertEqual(received, [payload] if scenario == "sent" else [])
+                self.assertEqual((self.work / "received" / name).read_bytes(), payload)
+
     def test_hidden_receiver_declines_before_requesting_user_approval(self):
         self.require_localsend_port()
         process = self.backend({"LocalSendOn": True, "XiaomiShareOn": True, "Discoverable": False})

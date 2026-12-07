@@ -12,6 +12,7 @@
   <ItemGroup>
     <!-- Compile upstream protocol code directly so upstream fixes remain shared. -->
     <Compile Include="../../app/client/Protocols.cs" Link="Shared/Protocols.cs" />
+    <Compile Include="../../app/client/Relay.cs" Link="Shared/Relay.cs" />
     <Compile Include="../../app/client/LocalSendEngine.cs" Link="Shared/LocalSendEngine.cs" />
     <Compile Include="../../app/client/MtaEngine.cs" Link="Shared/MtaEngine.cs" />
     <Compile Include="../../app/client/MtaReceiveSelfTest.cs" Link="Tests/MtaReceiveSelfTest.cs" />

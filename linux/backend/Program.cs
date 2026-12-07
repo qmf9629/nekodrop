@@ -30,8 +30,8 @@ static class Program
             return result;
         }
         Settings settings;
-        try { settings = Settings.Load(); }
-        catch (Exception e) when (e is JsonException or IOException)
+        try { settings = Settings.Load(); LinuxRelay.Validate(settings); }
+        catch (Exception e) when (e is JsonException or IOException or ArgumentException)
         {
             Emit(new JsonObject { ["event"] = "fatal", ["detail"] = "Cannot load settings: " + e.Message });
             return 1;
@@ -58,11 +58,15 @@ static class Program
             Worker("huawei", "huaweishare/huaweishare-bridge.py", s => s.HuaweiShareOn, "hw:", "hr:"),
             Worker("airdrop", "airdrop/linux-engine.py", s => s.AirDropOn, "", "", true),
         ]);
+        using var lifetime = new CancellationTokenSource();
+        var relay = new LinuxRelay(host, () => settings, session, Emit);
+        var relayTask = relay.RunAsync(lifetime.Token);
         host.Log += Log;
         host.Event += (protocol, obj) =>
         {
             obj["protocol"] = protocol;
             Emit(obj);
+            relay.Observe(protocol, obj);
             if (!settings.Ask && (string?)obj["event"] == "asked" && (string?)obj["id"] is { } id)
                 _ = Task.Run(async () => {
                     await session.WaitAsync();
@@ -72,7 +76,6 @@ static class Program
         };
         Apply();
         using var networkPoll = new PeriodicTimer(TimeSpan.FromSeconds(10));
-        using var lifetime = new CancellationTokenSource();
         var maintenance = Task.Run(async () =>
         {
             try
@@ -107,8 +110,9 @@ static class Program
                         case "answer": host.Answer((string)command["id"]!, (bool?)command["accept"] ?? false); break;
                         case "cancel":
                             var cancelId = (string)command["id"]!;
-                            if (!host.CancelRequest(cancelId) && (string?)command["peer"] is { } cancelPeer)
+                            if ((string?)command["peer"] is { Length: > 0 } cancelPeer)
                                 host.CancelSend(cancelPeer, cancelId);
+                            else host.CancelRequest(cancelId);
                             break;
                         case "send":
                             var id = (string?)command["id"] ?? Guid.NewGuid().ToString("N");
@@ -129,9 +133,11 @@ static class Program
                             var candidate = merged.Deserialize<Settings>() ?? throw new JsonException("Invalid settings");
                             if (string.IsNullOrWhiteSpace(candidate.DeviceName) || !Path.IsPathRooted(candidate.SaveFolder))
                                 throw new ArgumentException("Use a device name and an absolute receive folder");
+                            LinuxRelay.Validate(candidate);
                             Directory.CreateDirectory(candidate.SaveFolder);
+                            candidate.Save();
                             settings = candidate;
-                            settings.Save(); L.Use(settings.Language); Apply(); ShowSettings(); break;
+                            L.Use(settings.Language); Apply(); ShowSettings(); break;
                         case "xiaomi_pairing":
                             var engine = host.Get("xiaomi") as XiaomiShareEngine;
                             Emit(new JsonObject { ["event"] = "xiaomi_pairing", ["payload"] = engine?.PairingPayload(
@@ -162,7 +168,7 @@ static class Program
                 finally { session.Release(); }
             }
         }
-        finally { lifetime.Cancel(); await maintenance; host.Dispose(); LinuxBluetooth.BluezTransport.Shutdown(); }
+        finally { lifetime.Cancel(); await Task.WhenAll(maintenance, relayTask); host.Dispose(); LinuxBluetooth.BluezTransport.Shutdown(); }
         return 0;
 
         void Apply(bool report = true)

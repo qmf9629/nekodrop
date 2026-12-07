@@ -1,0 +1,206 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Exercise the shipped Qt desktop with the real protocol backend offscreen."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[2]
+DIST = REPO / "dist/nekodrop"
+sys.path.insert(0, str(DIST / "frontend"))
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QPalette
+from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QDialogButtonBox, QLineEdit, QListWidget, QPushButton
+
+import app as frontend
+import desktop
+from i18n import LANGUAGES, localizer, t
+from themes import Themes
+
+
+class DesktopIntegration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.application = QApplication.instance() or QApplication([])
+        cls.application.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="nekodrop-desktop-")
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name)
+        env = patch.dict(os.environ, XDG_CONFIG_HOME=str(self.work / "config"),
+                         XDG_DATA_HOME=str(self.work / "data"), XDG_RUNTIME_DIR=str(self.work))
+        env.start()
+        self.addCleanup(env.stop)
+        localizer.use("zh")
+        self.palette = QPalette(self.application.palette())
+        self.addCleanup(self.restore_appearance)
+
+    def restore_appearance(self):
+        self.application.setStyleSheet("")
+        self.application.setPalette(self.palette)
+
+    def until(self, predicate):
+        deadline = time.monotonic() + 10
+        while not predicate():
+            self.application.processEvents()
+            if time.monotonic() >= deadline:
+                self.fail("Qt/backend operation did not complete")
+            time.sleep(0.01)
+
+    def window(self):
+        window = frontend.Window(DIST / "nekodrop-backend", smoke=True)
+        self.addCleanup(window.shutdown)
+        self.until(lambda: bool(window.settings))
+        return window
+
+    def test_live_language_and_theme_settings_preserve_peer_names_and_worker(self):
+        window = self.window()
+        window.handle_event({"event": "peer", "protocol": "mta2", "id": "mta:test", "name": "设置"})
+        window.configure({"Language": "en", "Theme": "teal"})
+        self.until(lambda: window.settings.get("Theme") == "teal")
+        self.assertEqual(window.tabs.tabText(0), "Share")
+        self.assertEqual(window.devices.headerItem().text(0), "Device")
+        self.assertEqual(window.peers["mta:test"].text(0), "设置")
+        self.assertEqual(window.peers["mta:test"].text(1), "Android Share · MTA")
+        self.assertEqual(self.application.palette().color(QPalette.Highlight).name(), "#0f766e")
+        pid = window.backend.processId()
+        window.configure({"Language": "zh", "Theme": "ink"})
+        self.until(lambda: window.settings.get("Theme") == "ink")
+        self.assertEqual(window.tabs.tabText(0), "分享")
+        self.assertEqual(window.status.text(), "已启动 · 在下方选择要使用的协议")
+        self.assertEqual(window.peers["mta:test"].text(0), "设置")
+        self.assertEqual(self.application.palette().color(QPalette.Window).name(), "#fafafa")
+        self.assertEqual(window.backend.processId(), pid)
+        saved = json.loads((self.work / "config/nekodrop/settings.json").read_text())
+        self.assertEqual((saved["Language"], saved["Theme"]), ("zh", "ink"))
+
+    def test_settings_dialog_saves_language_theme_and_login_entry(self):
+        window = self.window()
+        callback_errors = []
+
+        def save():
+            try:
+                dialog = self.application.activeModalWidget()
+                combos = dialog.findChildren(QComboBox)
+                language = next(combo for combo in combos if combo.findData("fr") >= 0)
+                theme = next(combo for combo in combos if combo.findData("comic") >= 0)
+                language.setCurrentIndex(language.findData("fr"))
+                theme.setCurrentIndex(theme.findData("comic"))
+                startup = next(check for check in dialog.findChildren(QCheckBox) if check.text() == t("登录后启动"))
+                startup.setChecked(True)
+                buttons = dialog.findChild(QDialogButtonBox)
+                buttons.button(QDialogButtonBox.Save).click()
+            except Exception as error:
+                callback_errors.append(error)
+                self.application.activeModalWidget().reject()
+
+        QTimer.singleShot(0, save)
+        window.show_settings()
+        self.assertEqual(callback_errors, [])
+        self.until(lambda: window.settings.get("Language") == "fr")
+        self.assertTrue(desktop.autostart_enabled())
+        self.assertEqual(window.settings["Theme"], "comic")
+        self.assertIn("Paramètres", [button.text() for button in window.findChildren(QPushButton)])
+        self.assertIn("--background", desktop.autostart_path().read_text())
+
+    def test_relay_dialog_saves_upstream_rules_without_translating_user_input(self):
+        window = self.window()
+        window.configure({"DeviceName": "设置", "Language": "en"})
+        self.until(lambda: window.settings.get("Language") == "en")
+        window.handle_event({"event": "peer", "protocol": "localsend", "id": "ls:source", "name": "Source"})
+        window.handle_event({"event": "peer", "protocol": "localsend", "id": "ls:target", "name": "Target"})
+        errors = []
+
+        def save():
+            try:
+                dialog = self.application.activeModalWidget()
+                source, target = dialog.findChildren(QComboBox)
+                source.setCurrentIndex(0)
+                target.setCurrentIndex(1)
+                dialog.findChild(QCheckBox).setChecked(True)
+                next(button for button in dialog.findChildren(QPushButton) if button.text() == t("添加规则")).click()
+                self.assertEqual(dialog.findChild(QListWidget).count(), 1)
+                dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.Save).click()
+            except Exception as error:
+                errors.append(error)
+                self.application.activeModalWidget().reject()
+
+        QTimer.singleShot(0, save)
+        window.show_relay()
+        self.assertEqual(errors, [])
+        self.until(lambda: window.settings.get("RelayOn"))
+        self.assertEqual(window.settings["RelayRules"], [{"From": "localsend\nls:source\nSource",
+                                                        "To": "localsend\nls:target\nTarget"}])
+        entry = QLineEdit("设置")
+        localizer.widgets(entry)
+        self.assertEqual(entry.text(), "设置")
+
+    def test_shared_language_packs_and_all_builtin_theme_palettes(self):
+        themes = Themes(self.application)
+        for code in LANGUAGES:
+            localizer.use(code)
+            self.assertTrue(t("取消"))
+            self.assertEqual(t("发送给 {0}", "{device}" ).count("{device}"), 1)
+        localizer.use("fr")
+        self.assertEqual(t("取消"), "Annuler")
+        localizer.use("not-a-language")
+        self.assertIn(localizer.code, LANGUAGES)
+        for key in themes.definitions:
+            themes.apply(key)
+            self.assertTrue(self.application.palette().color(QPalette.Text).isValid())
+        themes.apply("missing-theme")
+        self.assertEqual(self.application.palette(), themes.system_palette)
+
+
+class AutostartIntegration(unittest.TestCase):
+    def test_login_entry_launches_literal_special_path_and_can_be_disabled(self):
+        if not shutil.which("gio"):
+            self.skipTest("GIO is not installed")
+        with tempfile.TemporaryDirectory(prefix="nekodrop-autostart-") as work:
+            root = Path(work)
+            launcher = root / ('space " quote $dollar %percent back\\slash ' + chr(96)) / "nekodrop"
+            launcher.parent.mkdir()
+            output = root / "argv.json"
+            launcher.write_text('#!' + sys.executable + '\nimport json,sys\n'
+                                f'open({str(output)!r}, "w").write(json.dumps(sys.argv[1:]))\n')
+            launcher.chmod(0o700)
+            with patch.dict(os.environ, XDG_CONFIG_HOME=str(root / "config")):
+                self.assertFalse(desktop.autostart_enabled())
+                desktop.set_autostart(True, launcher)
+                self.assertTrue(desktop.autostart_enabled())
+                entry = desktop.autostart_path()
+                if shutil.which("desktop-file-validate"):
+                    subprocess.run(["desktop-file-validate", str(entry)], check=True, capture_output=True)
+                subprocess.run(["gio", "launch", str(entry)], check=True, capture_output=True)
+                deadline = time.monotonic() + 5
+                while not output.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(json.loads(output.read_text()), ["--background"])
+                self.assertEqual(entry.stat().st_mode & 0o777, 0o600)
+                # The installed application menu uses the same quoting plus %F.
+                menu = root / "menu.desktop"
+                menu.write_text(desktop.desktop_entry(launcher))
+                payload = root / "file with space.txt"
+                payload.write_text("fixture")
+                output.unlink()
+                subprocess.run(["gio", "launch", str(menu), str(payload)], check=True, capture_output=True)
+                deadline = time.monotonic() + 5
+                while not output.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertEqual(json.loads(output.read_text()), [str(payload)])
+                desktop.set_autostart(False, launcher)
+                self.assertFalse(desktop.autostart_enabled())
+                self.assertFalse(entry.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

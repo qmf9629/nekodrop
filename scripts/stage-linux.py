@@ -91,6 +91,9 @@ def main():
     copy(sources["androp"] / "LICENSE", huawei / "LICENSE.androp.txt")
     copy(sources["androp"] / "NOTICE.en.md", huawei / "NOTICE.androp.md")
     copy(REPO / "linux/frontend", output / "frontend")
+    copy(REPO / "app/client/Locales", output / "frontend/locales")
+    for theme in (REPO / "app/client/Themes").glob("*.nekotheme"):
+        copy(theme, output / "frontend/themes" / theme.name)
     copy(REPO / "app/assets/nekodrop.png", output / "nekodrop.png")
     copy(REPO / "LICENSE", output / "LICENSE")
     (output / "sources.json").write_text(json.dumps({name: {"url": pin[0], "revision": pin[1]} for name, pin in PINS.items()}, indent=2) + "\n")

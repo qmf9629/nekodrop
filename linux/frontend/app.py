@@ -21,6 +21,10 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon, QTabWidget, QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
+from desktop import autostart_enabled, set_autostart
+from i18n import LANGUAGES, localizer, t
+from themes import Themes
+
 ROOT = Path(__file__).resolve().parent.parent
 PROTOCOLS = {
     "airdrop": ("AirDrop", "AirDropOn"), "localsend": ("LocalSend", "LocalSendOn"),
@@ -55,9 +59,11 @@ class Transfer(QWidget):
         layout = QVBoxLayout(self)
         row = QHBoxLayout()
         self.title = QLabel(title)
+        self.title.setProperty("i18n_skip", True)
         self.title.setTextFormat(Qt.PlainText)
         self.title.setWordWrap(True)
-        self.cancel = QPushButton("取消")
+        self.cancel = QPushButton(t("取消"))
+        self.cancel.setProperty("i18n_text", "取消")
         self.cancel.clicked.connect(cancel)
         row.addWidget(self.title, 1)
         row.addWidget(self.cancel)
@@ -67,7 +73,8 @@ class Transfer(QWidget):
         self.progress.setValue(0)
         self.progress.setTextVisible(False)
         layout.addWidget(self.progress)
-        self.detail = QLabel("等待连接…")
+        self.detail = QLabel(t("等待连接…"))
+        self.detail.setProperty("i18n_skip", True)
         self.detail.setTextFormat(Qt.PlainText)
         self.detail.setObjectName("muted")
         layout.addWidget(self.detail)
@@ -82,7 +89,7 @@ class Transfer(QWidget):
         labels = {"asking": "等待对方接收", "sending": "发送中", "sent": "发送完成", "declined": "已拒绝",
                   "incoming": "接收中", "stored": "已保存", "lost": "传输中断", "failed": "失败", "cancelled": "已取消"}
         self.detail.setText(" · ".join(str(x) for x in (
-            labels.get(state, state), f"{pretty_size(done)} / {pretty_size(total)}" if total else "",
+            t(labels.get(state, state)), f"{pretty_size(done)} / {pretty_size(total)}" if total else "",
             event.get("reason", "")) if x))
         if state in ("stored", "sent", "declined", "lost", "failed", "cancelled"):
             self.cancel.setEnabled(False)
@@ -102,10 +109,13 @@ class Window(QMainWindow):
         self.icon = QIcon(str(ROOT / "nekodrop.png"))
         self.setWindowIcon(self.icon)
         self.settings, self.peers, self.transfers = {}, {}, {}
+        self.relay_sources = {}
         self.out_buffer = bytearray()
         self.error_buffer = bytearray()
         self.stopping = False
         self.dialogs = []
+        self.themes = Themes(QApplication.instance())
+        self.appearance = None
         self.history_file = data_home() / "nekodrop/history.jsonl"
         self.history_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         central = QWidget()
@@ -122,6 +132,8 @@ class Window(QMainWindow):
         title.setStyleSheet("font-size: 27px; font-weight: 700;")
         titles.addWidget(title)
         self.subtitle = QLabel("与身边的设备分享文件")
+        self.subtitle.setProperty("i18n_skip", True)
+        self.subtitle.setText(t("与身边的设备分享文件"))
         self.subtitle.setTextFormat(Qt.PlainText)
         self.subtitle.setObjectName("muted")
         titles.addWidget(self.subtitle)
@@ -131,6 +143,9 @@ class Window(QMainWindow):
         self.visible_check.setChecked(True)
         self.visible_check.clicked.connect(lambda on: self.configure({"Discoverable": on}))
         heading.addWidget(self.visible_check)
+        relay_button = QPushButton("中继规则")
+        relay_button.clicked.connect(self.show_relay)
+        heading.addWidget(relay_button)
         settings_button = QPushButton("设置")
         settings_button.clicked.connect(self.show_settings)
         heading.addWidget(settings_button)
@@ -211,7 +226,8 @@ class Window(QMainWindow):
             self.protocol_checks[name] = check
         layout.addLayout(protocol_row)
         bottom = QHBoxLayout()
-        self.status = QLabel("正在连接…")
+        self.status = QLabel(t("正在连接…"))
+        self.status.setProperty("i18n_skip", True)
         self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
         self.status.setObjectName("muted")
@@ -238,12 +254,14 @@ class Window(QMainWindow):
         self.backend.setProcessEnvironment(environment)
         self.backend.readyReadStandardOutput.connect(self.read_events)
         self.backend.readyReadStandardError.connect(self.read_errors)
-        self.backend.errorOccurred.connect(lambda error: self.status.setText("后台启动失败：" + self.backend.errorString()))
+        self.backend.errorOccurred.connect(lambda error: self.status.setText(t("后台启动失败：{0}", self.backend.errorString())))
         self.backend.finished.connect(self.backend_finished)
         self.backend.start(str(backend), ["--offline"] if smoke else [])
         self.refresh = QTimer(self)
         self.refresh.timeout.connect(lambda: self.post({"do": "look", "on": True}))
         self.refresh.start(30000)
+        localizer.widgets(self)
+        localizer.widgets(menu)
         if not background or not self.tray.isVisible():
             self.show()
 
@@ -268,7 +286,7 @@ class Window(QMainWindow):
             try:
                 self.handle_event(json.loads(raw))
             except (ValueError, KeyError, TypeError) as error:
-                self.log.append(html.escape("无效的后台事件：" + str(error)))
+                self.log.append(html.escape(t("无效的后台事件：{0}", str(error))))
 
     def read_errors(self):
         self.error_buffer.extend(bytes(self.backend.readAllStandardError()))
@@ -280,10 +298,25 @@ class Window(QMainWindow):
     def handle_event(self, event):
         kind, key, protocol = event.get("event"), event.get("id"), event.get("protocol", "airdrop")
         if kind == "ready":
-            self.status.setText("已启动 · 在下方选择要使用的协议")
+            self.status.setText(t("已启动 · 在下方选择要使用的协议"))
             self.post({"do": "look", "on": True})
         elif kind == "settings":
             self.settings = event["settings"]
+            appearance = (self.settings.get("Language", "auto"), self.settings.get("Theme", ""))
+            if appearance != self.appearance:
+                status_source = next((source for source in (
+                    "正在连接…", "已启动 · 在下方选择要使用的协议", "小米账号已登录",
+                    "AirDrop 无线连接已就绪", "AirDrop 正在等待无线服务；其他协议可独立使用。")
+                    if self.status.text() == t(source)), None)
+                self.appearance = appearance
+                localizer.use(appearance[0])
+                localizer.widgets(self)
+                localizer.widgets(self.tray.contextMenu())
+                if status_source:
+                    self.status.setText(t(status_source))
+                self.themes.apply(appearance[1])
+                for peer, item in self.peers.items():
+                    item.setText(1, t(PROTOCOLS.get(item.data(1, Qt.UserRole), (item.data(1, Qt.UserRole),))[0]))
             self.subtitle.setText(self.settings["DeviceName"] + " · Linux")
             self.visible_check.setChecked(self.settings.get("Discoverable", True))
             for name, (_, setting) in PROTOCOLS.items():
@@ -294,8 +327,9 @@ class Window(QMainWindow):
                 item.setData(0, Qt.UserRole, key)
                 self.peers[key] = item
             item = self.peers[key]
-            item.setText(0, event.get("name") or "未知设备")
-            item.setText(1, PROTOCOLS.get(protocol, (protocol,))[0])
+            item.setText(0, event.get("name") or t("未知设备"))
+            item.setData(1, Qt.UserRole, protocol)
+            item.setText(1, t(PROTOCOLS.get(protocol, (protocol,))[0]))
             item.setToolTip(0, event.get("model", ""))
             self.empty.setVisible(False)
         elif kind == "peer_gone":
@@ -304,28 +338,39 @@ class Window(QMainWindow):
                 self.devices.takeTopLevelItem(self.devices.indexOfTopLevelItem(item))
             self.empty.setVisible(not self.peers)
         elif kind == "asked":
+            endpoint = self.relay_endpoint(protocol, event.get("peer"), event.get("sender", ""))
+            if endpoint:
+                self.relay_sources[endpoint] = endpoint
             files = event.get("files") or []
-            names = [str(f.get("name") or f.get("fileName") or "文件") if isinstance(f, dict) else str(f) for f in files]
-            title = f"{event.get('sender', '附近的设备')} 想发送 {len(files) or 1} 个项目"
+            names = [str(f.get("name") or f.get("fileName") or t("文件")) if isinstance(f, dict) else str(f) for f in files]
+            title = t("{0} 想发送 {1} 个项目", event.get('sender', t('附近的设备')), len(files) or 1)
             transfer = self.new_transfer(key, title)
-            transfer.detail.setText("、".join(names)[:200] or "等待你确认接收")
+            transfer.detail.setText(", ".join(names)[:200] or t("等待你确认接收"))
             for label, accept in (("接收", True), ("拒绝", False)):
-                button = QPushButton(label)
+                button = QPushButton(t(label))
+                button.setProperty("i18n_text", label)
                 button.clicked.connect(lambda _, id=key, on=accept, row=transfer: self.answer(id, on, row))
                 transfer.buttons.addWidget(button)
             self.tabs.setCurrentIndex(1)
-            self.tray.showMessage("收到文件请求", title, QSystemTrayIcon.Information, 8000)
+            self.tray.showMessage(t("收到文件请求"), title, QSystemTrayIcon.Information, 8000)
         elif kind in ("incoming", "send", "stored", "lost"):
-            transfer = self.transfers.get(key) or self.new_transfer(key, "文件传输")
+            transfer = self.transfers.get(key) or self.new_transfer(key, t("文件传输"))
             transfer.update_event(event)
             if kind == "send" and event.get("pin"):
-                transfer.title.setText("配对码：" + str(event["pin"]))
+                transfer.title.setText(t("配对码：{0}", event["pin"]))
             if kind == "stored" or kind == "send" and event.get("state") in ("sent", "declined", "failed", "cancelled"):
                 self.record(event)
                 if kind == "stored":
-                    self.tray.showMessage("接收完成", "文件已保存到接收文件夹", QSystemTrayIcon.Information, 5000)
+                    self.tray.showMessage(t("接收完成"), t("文件已保存到接收文件夹"), QSystemTrayIcon.Information, 5000)
+        elif kind == "relay":
+            detail = str(event.get("detail", ""))
+            if event.get("state") == "sending":
+                self.new_transfer(key, t("中继：{0}", detail), event.get("peer"))
+            self.log.append(html.escape(t("中继：{0}", detail)))
+            if event.get("state") in ("kept", "failed", "declined", "cancelled"):
+                self.status.setText(t("中继：{0}", detail))
         elif kind in ("error", "fatal"):
-            self.status.setText(event.get("detail") or event.get("reason") or "操作失败")
+            self.status.setText(event.get("detail") or event.get("reason") or t("操作失败"))
             self.log.append(html.escape(json.dumps(event, ensure_ascii=False)))
         elif kind in ("readiness", "protocol_state"):
             if protocol in self.protocol_checks:
@@ -335,7 +380,7 @@ class Window(QMainWindow):
         elif kind == "air":
             self.status.setText("AirDrop · " + str(event.get("state", event.get("status", ""))))
         elif kind == "link" and protocol == "airdrop":
-            self.status.setText("AirDrop 无线连接已就绪" if event.get("up") else "AirDrop 正在等待无线服务；其他协议可独立使用。")
+            self.status.setText(t("AirDrop 无线连接已就绪" if event.get("up") else "AirDrop 正在等待无线服务；其他协议可独立使用。"))
         elif kind == "xiaomi_login":
             if event.get("image"):
                 dialog = QDialog(self)
@@ -346,9 +391,10 @@ class Window(QMainWindow):
                 box.addWidget(image)
                 box.addWidget(QLabel("请用小米手机扫描；只有同账号设备能使用 Lyra 互传。"))
                 self.dialogs.append(dialog)
+                localizer.widgets(dialog)
                 dialog.show()
             else:
-                self.status.setText("小米账号已登录")
+                self.status.setText(t("小米账号已登录"))
         elif kind == "xiaomi_pairing":
             payload = event.get("payload")
             if payload:
@@ -374,9 +420,10 @@ class Window(QMainWindow):
                 text.setReadOnly(True)
                 box.addWidget(text)
                 self.dialogs.append(dialog)
+                localizer.widgets(dialog)
                 dialog.show()
             else:
-                self.status.setText("请先启用小米互传并连接局域网。")
+                self.status.setText(t("请先启用小米互传并连接局域网。"))
 
     def new_transfer(self, key, title, peer=None):
         transfer = Transfer(title, lambda: self.post({"do": "cancel", "id": key, "peer": peer}))
@@ -388,7 +435,7 @@ class Window(QMainWindow):
         self.post({"do": "answer", "id": key, "accept": accept})
         for i in range(row.buttons.count()):
             row.buttons.itemAt(i).widget().setEnabled(False)
-        row.detail.setText("准备接收…" if accept else "已拒绝")
+        row.detail.setText(t("准备接收…" if accept else "已拒绝"))
 
     def add_files(self, paths):
         current = {self.files.item(i).text() for i in range(self.files.count())}
@@ -402,14 +449,14 @@ class Window(QMainWindow):
             else:
                 rejected.append(path)
         if rejected:
-            self.status.setText("请选择普通文件；文件夹请先打包。")
+            self.status.setText(t("请选择普通文件；文件夹请先打包。"))
 
     def choose_files(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "选择要分享的文件")
+        paths, _ = QFileDialog.getOpenFileNames(self, t("选择要分享的文件"))
         self.add_files(paths)
 
     def choose_url(self):
-        value, ok = QInputDialog.getText(self, "分享链接", "网页链接（http / https）")
+        value, ok = QInputDialog.getText(self, t("分享链接"), t("网页链接（http / https）"))
         url = QUrl(value.strip())
         if ok and url.isValid() and url.scheme() in ("http", "https") and url.host() and not any(c.isspace() for c in value):
             self.files.addItem(value.strip())
@@ -418,7 +465,7 @@ class Window(QMainWindow):
         peers = self.devices.selectedItems()
         values = [self.files.item(i).text() for i in range(self.files.count())]
         if not peers or not values:
-            self.status.setText("选择要发送的项目和接收设备。")
+            self.status.setText(t("选择要发送的项目和接收设备。"))
             return
         urls = [value for value in values if value.startswith(("http://", "https://"))]
         files = [value for value in values if value not in urls]
@@ -428,7 +475,7 @@ class Window(QMainWindow):
                 if not payload:
                     continue
                 key = uuid.uuid4().hex
-                self.new_transfer(key, "发送给 " + item.text(0), peer)
+                self.new_transfer(key, t("发送给 {0}", item.text(0)), peer)
                 self.post({"do": "send", "id": key, "peer": peer, field: payload})
         self.tabs.setCurrentIndex(1)
 
@@ -440,7 +487,7 @@ class Window(QMainWindow):
         name = QLineEdit(self.settings.get("DeviceName", ""))
         folder = QLineEdit(self.settings.get("SaveFolder", ""))
         choose = QPushButton("选择…")
-        choose.clicked.connect(lambda: folder.setText(QFileDialog.getExistingDirectory(dialog, "接收文件夹", folder.text()) or folder.text()))
+        choose.clicked.connect(lambda: folder.setText(QFileDialog.getExistingDirectory(dialog, t("接收文件夹"), folder.text()) or folder.text()))
         folder_row = QHBoxLayout()
         folder_row.addWidget(folder, 1)
         folder_row.addWidget(choose)
@@ -454,6 +501,19 @@ class Window(QMainWindow):
         form.addRow("设备名称", name)
         form.addRow("接收文件夹", folder_row)
         form.addRow("", ask)
+        language = QComboBox()
+        for code, label in LANGUAGES.items():
+            language.addItem(label, code)
+        language.setCurrentIndex(max(0, language.findData(self.settings.get("Language", "auto"))))
+        theme = QComboBox()
+        for key, label in self.themes.choices(localizer.code):
+            theme.addItem(label, key)
+        theme.setCurrentIndex(max(0, theme.findData(self.settings.get("Theme", ""))))
+        startup = QCheckBox("登录后启动")
+        startup.setChecked(autostart_enabled())
+        form.addRow("语言", language)
+        form.addRow("主题", theme)
+        form.addRow("", startup)
         form.addRow("AWDL 接口", iface)
         form.addRow("Apple 身份目录", identity)
         form.addRow("AirDrop 接收范围", receive)
@@ -469,9 +529,99 @@ class Window(QMainWindow):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         form.addRow(buttons)
+        localizer.widgets(dialog)
         if dialog.exec() == QDialog.Accepted:
+            try:
+                if startup.isChecked() != autostart_enabled():
+                    set_autostart(startup.isChecked(), ROOT / "nekodrop")
+            except (OSError, ValueError) as error:
+                self.status.setText(t("无法更新自启动：{0}", error))
             self.configure({"DeviceName": name.text().strip(), "SaveFolder": folder.text(), "Ask": ask.isChecked(),
-                            "AwdlInterface": iface.text().strip(), "AppleIdentity": identity.text().strip(), "Receive": receive.currentText()})
+                            "AwdlInterface": iface.text().strip(), "AppleIdentity": identity.text().strip(), "Receive": receive.currentText(),
+                            "Language": language.currentData(), "Theme": theme.currentData()})
+
+    @staticmethod
+    def relay_endpoint(protocol, peer, name):
+        if protocol not in ("airdrop", "mta2", "localsend"):
+            return None
+        key = peer if protocol == "localsend" else name
+        if not key or not name or "\n" in key or "\n" in name:
+            return None
+        return "\n".join((protocol, key, name))
+
+    def show_relay(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle(t("中继规则"))
+        dialog.resize(670, 450)
+        layout = QVBoxLayout(dialog)
+        enabled = QCheckBox(t("启用规则中继"))
+        enabled.setChecked(self.settings.get("RelayOn", False))
+        layout.addWidget(enabled)
+        hint = QLabel(t("确认接收后，按规则转发文件；始终保留本机副本。AirDrop 和 MTA 按设备名匹配，LocalSend 按设备 ID 匹配。"))
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        rules = QListWidget()
+        layout.addWidget(rules, 1)
+
+        def label(endpoint):
+            protocol, _, name = endpoint.split("\n")
+            return name + " · " + t(PROTOCOLS[protocol][0])
+
+        def append(rule):
+            rules.addItem(label(rule["From"]) + " → " + label(rule["To"]))
+            rules.item(rules.count() - 1).setData(Qt.UserRole, rule)
+
+        endpoints = dict(self.relay_sources)
+        for rule in self.settings.get("RelayRules", []):
+            append(dict(rule))
+            endpoints[rule["From"]] = rule["From"]
+            endpoints[rule["To"]] = rule["To"]
+        for peer, item in self.peers.items():
+            endpoint = self.relay_endpoint(item.data(1, Qt.UserRole), peer, item.text(0))
+            if endpoint:
+                endpoints[endpoint] = endpoint
+        form = QFormLayout()
+        source, target = QComboBox(), QComboBox()
+        for endpoint in endpoints:
+            source.addItem(label(endpoint), endpoint)
+            target.addItem(label(endpoint), endpoint)
+        form.addRow(t("来自设备"), source)
+        form.addRow(t("转发到设备"), target)
+        layout.addLayout(form)
+        feedback = QLabel(t("请先发现目标设备，或让来源设备发送一次文件。"))
+        feedback.setWordWrap(True)
+        layout.addWidget(feedback)
+        actions = QHBoxLayout()
+        add = QPushButton(t("添加规则"))
+        remove = QPushButton(t("删除规则"))
+        actions.addWidget(add)
+        actions.addWidget(remove)
+        layout.addLayout(actions)
+
+        def identity(endpoint):
+            protocol, key, _ = endpoint.split("\n")
+            return protocol, key if protocol == "localsend" else key.casefold()
+
+        def add_rule():
+            left, right = source.currentData(), target.currentData()
+            if not left or not right or identity(left) == identity(right):
+                feedback.setText(t("请选择不同的来源和目标设备。"))
+                return
+            for index in range(rules.count() - 1, -1, -1):
+                if identity(rules.item(index).data(Qt.UserRole)["From"]) == identity(left):
+                    rules.takeItem(index)
+            append({"From": left, "To": right})
+            feedback.setText("")
+
+        add.clicked.connect(add_rule)
+        remove.clicked.connect(lambda: rules.takeItem(rules.currentRow()) if rules.currentRow() >= 0 else None)
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.Accepted:
+            self.configure({"RelayOn": enabled.isChecked(),
+                            "RelayRules": [rules.item(i).data(Qt.UserRole) for i in range(rules.count())]})
 
     def record(self, event):
         entry = dict(event, time=datetime.now().astimezone().isoformat(timespec="seconds"))
@@ -515,7 +665,7 @@ class Window(QMainWindow):
 
     def backend_finished(self, code, status):
         if not self.stopping:
-            self.status.setText(f"后台已停止（{code}）；请查看日志。")
+            self.status.setText(t("后台已停止（{0}）；请查看日志。", code))
             self.send_button.setEnabled(False)
 
     def shutdown(self):
@@ -541,6 +691,7 @@ def main():
     args = parser.parse_args()
     args.files = [str(Path(path).absolute()) for path in args.files]
     app = QApplication([sys.argv[0]])
+    localizer.use("auto")
     app.setApplicationName("nekodrop")
     app.setDesktopFileName("io.github.qmf9629.nekodrop")
     app.setQuitOnLastWindowClosed(False)

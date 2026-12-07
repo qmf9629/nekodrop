@@ -26,13 +26,17 @@ public sealed record RelayEnd(string Protocol, string Key, string Name)
         return new RelayEnd(p[0], p[1], p[2].Length == 0 ? p[1] : p[2]);
     }
 
+#if WINDOWS
     public static RelayEnd FromDevice(Device d) => new(d.Protocol, d.Protocol == LocalSend ? d.Id : d.Name, d.Name);
+#endif
 
     public bool Same(RelayEnd other) =>
         Protocol == other.Protocol && string.Equals(Key, other.Key, Protocol == LocalSend ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
 
     /// <summary>A device on the radar that is this end (to send to).</summary>
+#if WINDOWS
     public bool Is(Device d) => !d.ForAsk && Same(FromDevice(d));
+#endif
 
     /// <summary>A sender of an incoming request that is this end.</summary>
     public bool IsSender(string protocol, string? peerId, string sender) =>
@@ -74,6 +78,7 @@ public static class Relay
     /// video), except links. A HEIC the user has converted goes on as its JPG.
     /// <c>Temp</c> is what a relay that keeps no local copy deletes: those files and the HEIC originals.
     /// </summary>
+#if WINDOWS
     internal static (List<string> Files, List<string> Temp) FilesToForward(
         string folder, IEnumerable<string> names, IReadOnlyDictionary<string, string> convertedHeic)
     {
@@ -84,6 +89,7 @@ public static class Relay
         var files = received.Select(path => convertedHeic.GetValueOrDefault(path, path)).ToList();
         return (files, files.Union(received, StringComparer.OrdinalIgnoreCase).ToList());
     }
+#endif
 
     /// <summary>The protocol of a request or peer id.</summary>
     public static string ProtocolOf(string id) =>
