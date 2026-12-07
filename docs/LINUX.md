@@ -30,7 +30,7 @@ Ubuntu 24.04 的原生依赖：
 sudo apt install build-essential cmake git python3-venv libev-dev libpcap-dev \
   libnl-3-dev libnl-genl-3-dev libnl-route-3-dev openssl bluez iw iproute2 \
   network-manager libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0 ldc libssl-dev libsecret-1-0 \
-  autoconf automake pkg-config libslirp-dev libcap-dev libseccomp-dev bubblewrap nftables
+  autoconf automake pkg-config libglib2.0-dev libslirp-dev libcap-dev libseccomp-dev bubblewrap nftables
 ```
 
 Arch/CachyOS 需要 base-devel cmake git python python-pip libev libpcap libnl openssl bluez bluez-utils iw iproute2 networkmanager rust ldc libsecret libslirp libcap libseccomp bubblewrap nftables 和 .NET 8 SDK。NEKODROP_LDC 可指定项目内 D 编译器。构建不修改系统包、网卡、路由或防火墙；插件规则仅安装到各自的新网络命名空间。
