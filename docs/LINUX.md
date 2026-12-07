@@ -8,7 +8,7 @@
 
 | 部分 | Linux 实现 | 验证范围 |
 | --- | --- | --- |
-| 桌面 | 原生 Qt 收发窗口、历史、托盘、语言、主题包、自启动、门户全局快捷键、浮动投递窗口、默认设备、显式剪贴板添加 | 真实后台启动渲染、私有门户 D-Bus、GIO 启动和默认设备行为；实际快捷键授权仍需验证 |
+| 桌面 | 原生 Qt 收发窗口、列表/雷达、多选拖放、可搜索历史、传输速度、托盘、语言、主题包、自启动、门户全局快捷键、浮动投递窗口、默认设备、显式剪贴板添加 | 真实后台启动渲染、42 台测试设备的选择/投递、历史限额/路径检查、私有门户 D-Bus、GIO 启动；实际快捷键授权仍需验证 |
 | 规则中继 | 复用上游规则格式及设备匹配，在 AirDrop/MTA/LocalSend 之间转发已确认接收的文件 | 真实 LocalSend 接收及 HTTP 转发，目标拒收、离线、规则关闭、同名来源不匹配；跨手机协议仍需实机验证 |
 | AirDrop | 固定引擎、Linux IPv6、XDG 身份、BlueZ Apple 广播、身份导入、原生 Apple ID 登录/验证码/刷新/联系人同步 | IPv6/TLS 回环、原生密码学、ADI ELF 加载、取消清理、凭据加密；尚未输入账户凭据或验证 Apple 实机 |
 | AWDL | 固定 OWL 版本，上游接收安全修复；独立 systemd 无线服务 | Linux 编译和 OWL 的 52 项测试；未启动本机无线服务 |
@@ -179,9 +179,13 @@ python3 install.py uninstall
 
 “主题”支持系统、八个上游内置主题及 .nekotheme v2 JSON/ZIP 的导入、删除；Qt 映射颜色、渐变、图案、圆角、间距、字体、品牌图、设备图标、背景及 XAML 静态 Setter。WPF 模板、定制标题栏和毛玻璃尚未转换。主题位于 XDG_DATA_HOME/nekodrop/themes；用 nekodrop --validate-theme 文件路径 校验。自启动遵守 XDG autostart，以 --background 启动普通用户程序。
 
+设备视图可在列表和雷达之间切换，两者共用设备选择、默认目标、多选和拖放。雷达以同心环排列设备，超过窗口的设备通过滚动访问；本机图标可自动识别电池，或手选台式/笔记本。主题未提供图标时使用 Qt 绘制的默认设备图标。
+
+历史支持搜索、打开文件、显示文件夹、导出和清除；清除仅删除记录。记录保留最近 1000 条且总计最多 4 MiB，原子写入并设为 0600，不保存配对码、密码或令牌。打开接收文件会检查路径及符号链接，不允许逃出保存目录。AirDrop 媒体格式设置控制与发送端协商 JPEG/H.264 或 HEIC/HEVC；这项设置不等于本机文件转码。传输速度可单独隐藏。
+
 ### 原生 Apple ID
 
-设置的“登录 Apple ID”提供密码登录、iPhone 验证码、手动身份刷新和 iCloud 联系人哈希同步。认证和证书代码来自固定 WirDrop 及上游补丁，本地 ADI 助手来自固定 Provision。无需 Windows DLL 或 Wine，不调用公共 anisette 服务。
+设置的“登录 Apple ID”提供密码登录、iPhone 验证码、手动身份刷新和 iCloud 联系人哈希同步。启用 AirDrop 且选择应用管理的已登录身份时，默认启动后两分钟刷新，随后每 12 小时刷新身份和联系人，可在设置关闭。导入的外部身份不会自动登录；需要重新认证时停止自动重试并提示。手动/自动操作用每账户文件锁互斥。认证和证书代码来自固定 WirDrop 及上游补丁，本地 ADI 助手来自固定 Provision。无需 Windows DLL 或 Wine，不调用公共 anisette 服务。
 
 首次使用从 Apple 官方 Apple Music APK 下载约 136 MiB，核对固定 APK SHA-256 及架构库 SHA-256；不匹配则停止。Apple 二进制不随构建产物分发，存在 XDG_DATA_HOME/nekodrop/apple-components。身份存在 XDG_DATA_HOME/nekodrop/appleid/<随机 ID>/。
 
@@ -219,7 +223,7 @@ bash scripts/test-linux.sh
 
 新增桌面验收覆盖语言/主题即时切换、用户设备名不被翻译、设置对话框保存、规则对话框保存、自启动入口真实执行（含空格、引号、百分号、反斜线、美元符号路径）。中继验收用真实 LocalSend HTTPS 接收并向 HTTP 接收端转发，检查内容及本机副本；测试均使用临时 XDG 目录，不修改用户自启动。
 
-CI 在 Ubuntu x86_64/arm64 上构建并上传开发产物。CI 无无线网卡，不能代替 Apple/Android 互通验收。`dist/nekodrop/sources.json` 记录所用依赖提交；源代码和许可证保留在仓库及固定版本的上游中。
+CI 在 Ubuntu x86_64/arm64 上构建并上传开发产物。两种架构均已通过完整构建和自动测试，包含真实插件隔离/端口转发及双向收发。CI 无无线网卡，不能代替 Apple/Android 互通验收。`dist/nekodrop/sources.json` 记录所用依赖提交；源代码和许可证保留在仓库及固定版本的上游中。
 
 ## 距离完整移植的剩余工作
 

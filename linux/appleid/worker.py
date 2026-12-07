@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Cancellable private-pipe supervisor for the native Apple ID login."""
 import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -74,7 +75,7 @@ def run(action, profile_id=None):
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, cancel)
     threading.Thread(target=read, daemon=True).start()
-    created, retained, profile = False, False, None
+    created, retained, profile, writer = False, False, None, None
     try:
         first = None
         if action == "login":
@@ -110,6 +111,11 @@ def run(action, profile_id=None):
         if profile.is_symlink() or not created and not profile.is_dir():
             raise ValueError("Apple ID profile is unavailable")
         profile.mkdir(mode=0o700, exist_ok=not created)
+        writer = os.fdopen(os.open(profile / '.writer.lock', os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600), 'rb+')
+        try:
+            fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('An Apple ID operation is already using this profile') from None
         emit("profile", id=profile_id)
         runtime = Path(__file__).resolve().parent
         env = dict(os.environ, APPLEID_OUT=str(profile), NEKODROP_ANISETTE_LIBRARIES=str(libraries), NEKODROP_PYTHON=sys.executable)
@@ -198,6 +204,8 @@ def run(action, profile_id=None):
         terminate_group(active[0])
         if active[0] is not None:
             active[0].wait(timeout=5)
+        if writer is not None:
+            writer.close()
         if created and not retained and profile is not None:
             if (profile / "session.plist").is_file() and not cancelled.is_set():
                 # Apple can issue the encrypted session before a transient

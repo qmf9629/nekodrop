@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import sys
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, Qt, Signal
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, QTimer, Signal
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
                                QLabel, QLineEdit, QPushButton, QVBoxLayout)
 
@@ -31,6 +31,100 @@ def latest_profile():
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return None
+
+
+class IdentityRefresh(QObject):
+    updated = Signal(str)
+    status = Signal(str)
+
+    def __init__(self, runtime, parent=None):
+        super().__init__(parent)
+        self.runtime, self.identity, self.profile, self.phase = Path(runtime), '', None, ''
+        self.reauth_profile = None
+        self.process = QProcess(self)
+        self.process.readyReadStandardOutput.connect(self.read)
+        self.process.readyReadStandardError.connect(lambda: self.process.readAllStandardError())
+        self.process.finished.connect(self.finished)
+        self.process.errorOccurred.connect(self.failed)
+        self.timer = QTimer(self)
+        self.timer.setInterval(120000)
+        self.timer.timeout.connect(self.tick)
+        self.deadline = QTimer(self)
+        self.deadline.setSingleShot(True); self.deadline.setInterval(20 * 60 * 1000)
+        self.deadline.timeout.connect(self.stop_process)
+        self.buffer, self.stopping = bytearray(), False
+
+    def apply(self, settings):
+        identity = settings.get('AppleIdentity', '')
+        profile = managed_profile(identity)
+        if profile != self.profile:
+            self.reauth_profile = None
+        enabled = bool(settings.get('AppleRefresh', True) and settings.get('AirDropOn') and profile and
+                       profile != self.reauth_profile)
+        if profile != self.profile or not enabled:
+            self.stop()
+            self.identity, self.profile = identity, profile
+        if enabled and not self.timer.isActive():
+            self.timer.setInterval(120000); self.timer.start()
+
+    def tick(self):
+        self.timer.setInterval(12 * 60 * 60 * 1000)
+        if self.profile and self.process.state() == QProcess.NotRunning:
+            self.start('refresh')
+
+    def start(self, phase):
+        self.phase = phase; self.buffer.clear()
+        self.process.start(sys.executable, ['-u', str(self.runtime / 'worker.py'), phase, '--profile', self.profile])
+        self.deadline.start()
+
+    def read(self):
+        self.buffer.extend(bytes(self.process.readAllStandardOutput()))
+        if len(self.buffer) > 65536:
+            self.stop_process(); return
+        while b'\n' in self.buffer:
+            line, _, self.buffer = self.buffer.partition(b'\n')
+            try:
+                event = json.loads(line)
+                if event.get('ev') == 'done' and managed_profile(event.get('identity', '')) == self.profile:
+                    self.updated.emit(event['identity'])
+                elif event.get('ev') == 'reauth':
+                    self.reauth_profile = self.profile
+                    self.timer.stop()
+                    self.status.emit(t('Apple ID 需要重新登录。'))
+            except (ValueError, TypeError):
+                pass
+
+    def failed(self, error):
+        if error == QProcess.FailedToStart:
+            self.deadline.stop()
+            self.status.emit(t('Apple 身份自动刷新暂未完成，稍后重试。'))
+
+    def renewed(self, identity):
+        if managed_profile(identity) == self.profile:
+            self.reauth_profile = None
+
+    def finished(self, code, *_):
+        self.deadline.stop()
+        if self.stopping: return
+        self.read()
+        if code == 0 and self.phase == 'refresh':
+            self.start('contacts')
+        elif code and code != 2:
+            self.status.emit(t('Apple 身份自动刷新暂未完成，稍后重试。'))
+
+    def stop_process(self):
+        self.stopping = True
+        self.deadline.stop()
+        if self.process.state() != QProcess.NotRunning:
+            self.process.write(b'{"do":"cancel"}\n'); self.process.closeWriteChannel()
+            if not self.process.waitForFinished(2500):
+                self.process.terminate()
+                if not self.process.waitForFinished(1000):
+                    self.process.kill(); self.process.waitForFinished(1000)
+        self.stopping = False
+
+    def stop(self):
+        self.timer.stop(); self.stop_process()
 
 
 class AppleIdDialog(QDialog):

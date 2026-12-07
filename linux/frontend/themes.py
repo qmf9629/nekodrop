@@ -7,7 +7,7 @@ import tempfile
 
 from PySide6.QtCore import QByteArray, QPointF, QRectF, Qt
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontDatabase, QGradient, QIcon,
-                          QLinearGradient, QPainter, QPalette, QPixmap, QRadialGradient)
+                          QLinearGradient, QPainter, QPalette, QPen, QPixmap, QRadialGradient)
 from PySide6.QtWidgets import QWidget
 
 from i18n import t
@@ -32,7 +32,7 @@ class Themes:
         self.system_palette = QPalette(app.palette())
         self.system_font = QFont(app.font())
         self.system_style = app.style().objectName()
-        self.font_ids, self.images, self.colors = [], {}, {}
+        self.font_ids, self.images, self.colors, self.icons = [], {}, {}, {}
         self.current = None
         self.reload()
 
@@ -87,6 +87,7 @@ class Themes:
             QFontDatabase.removeApplicationFont(font)
         self.font_ids.clear()
         self.images.clear()
+        self.icons.clear()
         self.app.setFont(self.system_font)
         self.current = self.packs.get(key) if key else None
         if self.current is None:
@@ -275,7 +276,42 @@ class Themes:
     def icon(self, kind):
         values = self.current.definition.get("art", {}).get("devices", {}) if self.current else {}
         image = self.image(values.get(kind, values.get("default")))
-        return QIcon(image) if image is not None else QIcon()
+        if image is not None:
+            return QIcon(image)
+        # The fallback belongs to the app, so minimal Qt installations and
+        # desktop themes without device icons still show recognizable devices.
+        kind = {'computer': 'desktop', 'mac': 'desktop', 'iphone': 'phone',
+                'android': 'phone', 'ipad': 'tablet'}.get(kind, kind)
+        if kind not in ('desktop', 'laptop', 'phone', 'tablet'):
+            kind = 'default'
+        if kind not in self.icons:
+            icon = QIcon()
+            for mode, role in ((QIcon.Normal, QPalette.Text), (QIcon.Selected, QPalette.HighlightedText),
+                               (QIcon.Disabled, QPalette.PlaceholderText)):
+                for size in (48, 96):
+                    pixmap = QPixmap(size, size)
+                    pixmap.fill(Qt.transparent)
+                    with QPainter(pixmap) as painter:
+                        painter.setRenderHint(QPainter.Antialiasing)
+                        painter.scale(size / 48, size / 48)
+                        painter.setPen(QPen(self.app.palette().color(role), 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                        if kind == 'desktop':
+                            painter.drawRoundedRect(QRectF(5, 7, 38, 26), 3, 3)
+                            painter.drawLine(24, 33, 24, 41); painter.drawLine(16, 41, 32, 41)
+                        elif kind == 'laptop':
+                            painter.drawRoundedRect(QRectF(9, 7, 30, 25), 2, 2)
+                            painter.drawPolygon([QPointF(9, 32), QPointF(3, 39), QPointF(45, 39), QPointF(39, 32)])
+                            painter.drawLine(19, 36, 29, 36)
+                        elif kind in ('phone', 'tablet'):
+                            left, width = (14, 20) if kind == 'phone' else (9, 30)
+                            painter.drawRoundedRect(QRectF(left, 4, width, 40), 4, 4)
+                            painter.drawLine(21, 9, 27, 9); painter.drawPoint(24, 39)
+                        else:
+                            painter.drawRoundedRect(QRectF(7, 11, 34, 26), 4, 4)
+                            painter.drawLine(15, 19, 33, 19); painter.drawLine(15, 25, 26, 25)
+                    icon.addPixmap(pixmap, mode)
+            self.icons[kind] = icon
+        return self.icons[kind]
 
     def style_setters(self):
         selectors = {"WinButton": "QPushButton", "WinPrimary": "QPushButton#primary", "WinTextBox": "QLineEdit",

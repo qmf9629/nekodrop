@@ -111,6 +111,11 @@ class PluginsDialog(QDialog):
         self.list = QListWidget()
         self.list.currentItemChanged.connect(self.selection_changed)
         body.addWidget(self.list, 1)
+        self.empty = QLabel(t('尚未安装插件。可从文件安装，或打开商店查看可用项目。'))
+        self.empty.setProperty('i18n_text', '尚未安装插件。可从文件安装，或打开商店查看可用项目。')
+        self.empty.setWordWrap(True)
+        self.empty.setObjectName('muted')
+        body.addWidget(self.empty)
         self.details = QLabel()
         self.details.setWordWrap(True)
         self.details.setTextFormat(Qt.PlainText)
@@ -212,6 +217,7 @@ class PluginsDialog(QDialog):
                 self.list.setCurrentItem(item)
         if self.list.currentRow() < 0 and self.list.count():
             self.list.setCurrentRow(0)
+        self.empty.setVisible(not self.list.count())
         self.selection_changed()
         self.window.post(dict(do='plugins_reload'))
 

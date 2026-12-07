@@ -25,6 +25,9 @@ public sealed class Settings
     public bool Hotkey { get; set; }
     public string HotkeyKeys { get; set; } = "Ctrl+Alt+N";
     public bool DragFloatWindow { get; set; }
+    public string DeviceView { get; set; } = "list";
+    public string HubIcon { get; set; } = "auto";
+    public bool ShowTransferSpeed { get; set; } = true;
     public List<string> DefaultDevices { get; set; } = [];
     public List<string> PluginsOn { get; set; } = [];
     public List<string> StoreSources { get; set; } = [];
@@ -34,6 +37,7 @@ public sealed class Settings
     public string AwdlInterface { get; set; } = "awdl0";
     public string MediaFormat { get; set; } = "compatible";
     public string AppleIdentity { get; set; } = "";
+    public bool AppleRefresh { get; set; } = true;
     public string Receive { get; set; } = "everyone";
 
     static string ConfigHome => Environment.GetEnvironmentVariable("XDG_CONFIG_HOME") is { Length: > 0 } home && Path.IsPathRooted(home)
@@ -56,6 +60,8 @@ public sealed class Settings
             DefaultDevices.Any(t => t is null || t.Length > 1024 || t.Split('\n') is not [ { Length: > 0 }, { Length: > 0 }, { Length: > 0 } ]))
             throw new ArgumentException("Invalid desktop integration settings");
         LinuxRelay.Validate(this);
+        if (DeviceView is not ("list" or "radar") || HubIcon is not ("auto" or "desktop" or "laptop"))
+            throw new ArgumentException("Invalid device presentation settings");
         if (PluginsOn is null || PluginsOn.Count > 100 || PluginsOn.Any(id => id is null ||
                 !System.Text.RegularExpressions.Regex.IsMatch(id, @"\A[a-z0-9][a-z0-9.-]{2,63}\z")))
             throw new ArgumentException("Invalid enabled plugins");

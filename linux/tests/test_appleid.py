@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Native identity components and private credential/cancellation boundaries."""
 import hashlib
+import fcntl
 import importlib.util
 import json
 import os
@@ -121,6 +122,29 @@ class NativeAppleId(unittest.TestCase):
                 process.wait()
             for stream in (process.stdin, process.stdout, process.stderr):
                 stream.close()
+
+    def test_identity_writer_lock_refuses_parallel_refresh(self):
+        root = self.work / "runtime"
+        root.mkdir()
+        shutil.copy2(RUNTIME / "worker.py", root / "worker.py")
+        (root / "components.py").write_text("def prepare(progress):\n    return '/test-libraries'\n")
+        profile_id = "a" * 32
+        profile = self.work / "data/nekodrop/appleid" / profile_id
+        profile.mkdir(parents=True)
+        with (profile / ".writer.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            process = subprocess.Popen([sys.executable, "-u", str(root / "worker.py"), "refresh", "--profile", profile_id],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                env=dict(os.environ, XDG_DATA_HOME=str(self.work / "data")))
+            try:
+                process.stdin.write('{"do":"start"}\n'); process.stdin.flush()
+                process.wait(timeout=5)
+                self.assertNotEqual(process.returncode, 0)
+                self.assertIn("already using this profile", process.stdout.read())
+                self.assertTrue(profile.is_dir())
+            finally:
+                if process.poll() is None: process.kill(); process.wait()
+                for stream in (process.stdin, process.stdout, process.stderr): stream.close()
 
 
 if __name__ == "__main__":

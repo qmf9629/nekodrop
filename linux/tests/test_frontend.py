@@ -26,6 +26,8 @@ import plugins as plugin_ui
 from i18n import LANGUAGES, localizer, t
 from themes import Themes
 from desktop_widgets import default_target, match_defaults
+from apple_id import IdentityRefresh
+from history import HistoryStore, paths as history_paths
 
 
 class DesktopIntegration(unittest.TestCase):
@@ -122,6 +124,73 @@ class DesktopIntegration(unittest.TestCase):
         event["protocol"] = "plugin:example.test"
         window.handle_event(event)
         self.assertEqual(QApplication.clipboard().text(), "plugin fixture")
+
+    def test_radar_selection_drop_media_and_speed_settings(self):
+        window = self.window()
+        for index in range(42):
+            window.handle_event(dict(event="peer", protocol="localsend", id="ls:" + str(index), name="Peer " + str(index)))
+        window.configure(dict(DeviceView="radar", HubIcon="laptop", MediaFormat="original", ShowTransferSpeed=False))
+        self.until(lambda: window.settings.get("DeviceView") == "radar" and len(window.radar.nodes) == 42)
+        self.assertEqual(window.device_stack.currentWidget(), window.radar)
+        window.radar.nodes["ls:2"].setSelected(True)
+        self.assertTrue(window.peers["ls:2"].isSelected())
+        file = self.work / "selected.txt"
+        file.write_text("radar drop fixture")
+        with patch.object(window, "post") as post:
+            window.drop_on_peer("ls:2", [file.as_uri()])
+            command = post.call_args.args[0]
+            self.assertEqual(command["peer"], "ls:2")
+            self.assertEqual(command["files"], [str(file)])
+        self.assertFalse(window.transfers[command["id"]].speed_enabled)
+        window.handle_event(dict(event="send", protocol="localsend", id=command["id"], state="sent"))
+        self.assertEqual(window.history.store.entries[-1]["files"], [str(file)])
+        self.assertEqual(window.settings["MediaFormat"], "original")
+        window.tabs.setCurrentIndex(0)
+        window.grab().save(str(DIST / "linux-radar-smoke.png"))
+
+    def test_history_filters_secrets_bounds_records_and_safe_open_paths(self):
+        path = self.work / "history.jsonl"
+        file = self.work / "saved/file.txt"
+        file.parent.mkdir(); file.write_text("keep")
+        store = HistoryStore(path)
+        store.add(dict(event="stored", names=["file.txt"], folder=str(file.parent), password="private", pin="1234"))
+        self.assertNotIn("private", path.read_text())
+        self.assertNotIn("1234", path.read_text())
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(history_paths(store.entries[0]), [file])
+        outside = self.work / "outside"
+        outside.write_text("do not open")
+        (file.parent / "link").symlink_to(outside)
+        self.assertEqual(history_paths(dict(event="stored", names=["../outside", "link"], folder=str(file.parent))), [])
+        with path.open("a") as output: output.write("bad JSON\n")
+        self.assertEqual(len(HistoryStore(path).entries), 1)
+        self.assertEqual(file.read_text(), "keep")
+        huge = dict(event="stored", names=["文" * 4096] * 1000, folder=str(file.parent))
+        for _ in range(25): store.add(huge)
+        self.assertLessEqual(path.stat().st_size, 4 * 1024 * 1024)
+        self.assertEqual(len(HistoryStore(path).entries), len(store.entries))
+
+    def test_identity_refresh_only_runs_for_selected_managed_login(self):
+        refresh = IdentityRefresh(DIST / "runtime/appleid")
+        self.addCleanup(refresh.stop)
+        identity = self.work / ("data/nekodrop/appleid/" + "a" * 32 + "/identity")
+        refresh.apply(dict(AirDropOn=True, AppleIdentity=str(identity), AppleRefresh=True))
+        self.assertTrue(refresh.timer.isActive())
+        self.assertEqual(refresh.timer.interval(), 120000)
+        with patch.object(refresh, "start") as start:
+            refresh.tick()
+            start.assert_called_once_with("refresh")
+        self.assertEqual(refresh.timer.interval(), 12 * 60 * 60 * 1000)
+        refresh.apply(dict(AirDropOn=True, AppleIdentity=str(self.work / "imported"), AppleRefresh=True))
+        self.assertFalse(refresh.timer.isActive())
+        refresh.apply(dict(AirDropOn=True, AppleIdentity=str(identity), AppleRefresh=False))
+        self.assertFalse(refresh.timer.isActive())
+        refresh.reauth_profile = refresh.profile
+        refresh.apply(dict(AirDropOn=True, AppleIdentity=str(identity), AppleRefresh=True))
+        self.assertFalse(refresh.timer.isActive(), "settings events must not restart an expired login")
+        refresh.renewed(str(identity))
+        refresh.apply(dict(AirDropOn=True, AppleIdentity=str(identity), AppleRefresh=True))
+        self.assertTrue(refresh.timer.isActive())
 
     def test_settings_dialog_saves_language_theme_and_login_entry(self):
         window = self.window()

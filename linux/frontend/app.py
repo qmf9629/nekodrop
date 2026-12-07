@@ -10,6 +10,7 @@ from pathlib import Path
 import stat
 import sys
 import uuid
+import time
 
 from PySide6.QtCore import QLockFile, QProcess, QProcessEnvironment, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QIcon, QPixmap
@@ -18,16 +19,18 @@ from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QFrame, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
     QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QScrollArea, QSplitter,
-    QSystemTrayIcon, QTabWidget, QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QStackedWidget, QSystemTrayIcon, QTabWidget, QTextEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from desktop import autostart_enabled, set_autostart
-from apple_id import AppleIdDialog
+from apple_id import AppleIdDialog, IdentityRefresh
 from desktop_widgets import DropWindow, Shortcuts, default_target, match_defaults
 from i18n import LANGUAGES, localizer, t
 from themes import Themes, ThemeSurface, themes_home
 from theme_pack import read_pack
 from plugins import PluginsDialog
+from device_views import Radar, hub_kind
+from history import HistoryView
 
 ROOT = Path(__file__).resolve().parent.parent
 PROTOCOLS = {
@@ -84,9 +87,17 @@ class Transfer(QWidget):
         layout.addWidget(self.detail)
         self.buttons = QHBoxLayout()
         layout.addLayout(self.buttons)
+        self.speed_enabled, self.last_sample, self.speed = True, None, 0
 
     def update_event(self, event):
         done, total = event.get("done", 0), event.get("total", 0)
+        now = time.monotonic()
+        if self.last_sample is not None and done >= self.last_sample[1] and now - self.last_sample[0] >= .15:
+            measured = (done - self.last_sample[1]) / (now - self.last_sample[0])
+            self.speed = measured if not self.speed else self.speed * .65 + measured * .35
+            self.last_sample = now, done
+        elif self.last_sample is None:
+            self.last_sample = now, done
         if total:
             self.progress.setValue(min(1000, int(done / total * 1000)))
         state = event.get("state") or event.get("event")
@@ -94,6 +105,7 @@ class Transfer(QWidget):
                   "incoming": "接收中", "stored": "已保存", "lost": "传输中断", "failed": "失败", "cancelled": "已取消"}
         self.detail.setText(" · ".join(str(x) for x in (
             t(labels.get(state, state)), f"{pretty_size(done)} / {pretty_size(total)}" if total else "",
+            pretty_size(self.speed) + "/s" if self.speed_enabled and self.speed > 0 and state in ("incoming", "sending") else "",
             event.get("reason", "")) if x))
         if state in ("stored", "sent", "declined", "lost", "failed", "cancelled"):
             self.cancel.setEnabled(False)
@@ -113,6 +125,7 @@ class Window(QMainWindow):
         self.icon = QIcon(str(ROOT / "nekodrop.png"))
         self.setWindowIcon(self.icon)
         self.settings, self.peers, self.transfers = {}, {}, {}
+        self.transfer_details = {}
         self.relay_sources = {}
         self.out_buffer = bytearray()
         self.error_buffer = bytearray()
@@ -122,6 +135,8 @@ class Window(QMainWindow):
         self.pending_drop = None
         self.dialogs = []
         self.themes = Themes(QApplication.instance())
+        self.identity_refresh = IdentityRefresh(ROOT / "runtime/appleid", self)
+        self.identity_refresh.updated.connect(lambda _: self.post({"do": "get"}))
         self.appearance = None
         self.history_file = data_home() / "nekodrop/history.jsonl"
         self.history_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -175,7 +190,18 @@ class Window(QMainWindow):
         self.devices.setAlternatingRowColors(True)
         self.devices.setContextMenuPolicy(Qt.CustomContextMenu)
         self.devices.customContextMenuRequested.connect(self.device_menu)
-        nearby_layout.addWidget(self.devices, 1)
+        self.radar = Radar()
+        self.device_stack = QStackedWidget()
+        self.device_stack.addWidget(self.devices); self.device_stack.addWidget(self.radar)
+        nearby_layout.addWidget(self.device_stack, 1)
+        self.radar_timer = QTimer(self)
+        self.radar_timer.setSingleShot(True); self.radar_timer.setInterval(60)
+        self.radar_timer.timeout.connect(self.update_radar)
+        self.radar.selected.connect(self.select_radar_peers)
+        self.radar.activated.connect(lambda key: self.send_selected() if self.files.count() else self.choose_files())
+        self.radar.context_requested.connect(lambda key, pos: self.target_menu(self.peers.get(key), pos))
+        self.radar.dropped.connect(self.drop_on_peer)
+        self.devices.itemSelectionChanged.connect(lambda: self.radar.select([item.data(0, Qt.UserRole) for item in self.devices.selectedItems()]))
         self.empty = QLabel("打开对方的分享页面，设备会出现在这里。")
         self.empty.setWordWrap(True)
         self.empty.setObjectName("muted")
@@ -213,20 +239,12 @@ class Window(QMainWindow):
         self.transfer_layout.addStretch()
         transfer_page.setWidget(transfer_widget)
         self.tabs.addTab(transfer_page, "传输")
-        self.history = QTextEdit()
-        self.history.setReadOnly(True)
+        self.history = HistoryView(self.history_file)
         self.tabs.addTab(self.history, "历史")
         self.log = QTextEdit()
         self.log.setReadOnly(True)
         self.log.document().setMaximumBlockCount(1000)
         self.tabs.addTab(self.log, "日志")
-        if self.history_file.exists():
-            for line in self.history_file.read_text(errors="replace").splitlines()[-200:]:
-                try:
-                    record = json.loads(line)
-                    self.history.append(html.escape(self.history_text(record)))
-                except (ValueError, KeyError):
-                    pass
 
         protocol_row = QHBoxLayout()
         self.protocol_checks, self.protocol_labels = {}, {}
@@ -242,6 +260,7 @@ class Window(QMainWindow):
         self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
         self.status.setObjectName("muted")
+        self.identity_refresh.status.connect(self.status.setText)
         bottom.addWidget(self.status, 1)
         open_folder = QPushButton("打开接收文件夹")
         open_folder.clicked.connect(lambda: self.open_folder(self.settings.get("SaveFolder", str(Path.home() / "Downloads/nekodrop"))))
@@ -334,13 +353,18 @@ class Window(QMainWindow):
                 self.apply_theme(appearance[1])
                 for peer, item in self.peers.items():
                     item.setText(1, t(PROTOCOLS.get(item.data(1, Qt.UserRole), (item.data(1, Qt.UserRole),))[0]))
+                self.history.reload()
             self.subtitle.setText(self.settings["DeviceName"] + " · Linux")
             self.visible_check.setChecked(self.settings.get("Discoverable", True))
             for name, (_, setting) in PROTOCOLS.items():
                 self.protocol_checks[name].setChecked(self.settings.get(setting, False))
             if not self.smoke:
                 self.shortcuts.apply(self.settings.get("Hotkey", False), self.settings.get("HotkeyKeys", "Ctrl+Alt+N"))
+                self.identity_refresh.apply(self.settings)
             self.sync_drop_window()
+            self.device_stack.setCurrentWidget(self.radar if self.settings.get("DeviceView") == "radar" else self.devices)
+            self.radar_timer.start()
+            for transfer in self.transfers.values(): transfer.speed_enabled = self.settings.get("ShowTransferSpeed", True)
         elif kind == "peer":
             if key not in self.peers:
                 item = QTreeWidgetItem(self.devices)
@@ -355,12 +379,15 @@ class Window(QMainWindow):
             item.setIcon(0, self.themes.icon(item.data(0, Qt.UserRole + 1)))
             self.empty.setVisible(False)
             self.dispatch_defaults()
+            self.radar_timer.start()
         elif kind == "peer_gone":
             item = self.peers.pop(key, None)
             if item:
                 self.devices.takeTopLevelItem(self.devices.indexOfTopLevelItem(item))
             self.empty.setVisible(not self.peers)
+            self.radar_timer.start()
         elif kind == "asked":
+            self.transfer_details[key] = dict(sender=str(event.get("sender", "")), folder=self.settings.get("SaveFolder", ""))
             endpoint = self.relay_endpoint(protocol, event.get("peer"), event.get("sender", ""))
             if endpoint:
                 self.relay_sources[endpoint] = endpoint
@@ -381,7 +408,7 @@ class Window(QMainWindow):
             transfer.update_event(event)
             if kind == "send" and event.get("pin"):
                 transfer.title.setText(t("配对码：{0}", event["pin"]))
-            if kind == "stored" or kind == "send" and event.get("state") in ("sent", "declined", "failed", "cancelled"):
+            if kind in ("stored", "lost") or kind == "send" and event.get("state") in ("sent", "declined", "failed", "cancelled"):
                 self.record(event)
                 if kind == "stored":
                     self.tray.showMessage(t("接收完成"), t("文件已保存到接收文件夹"), QSystemTrayIcon.Information, 5000)
@@ -469,6 +496,7 @@ class Window(QMainWindow):
 
     def new_transfer(self, key, title, peer=None):
         transfer = Transfer(title, lambda: self.post({"do": "cancel", "id": key, "peer": peer}))
+        transfer.speed_enabled = self.settings.get("ShowTransferSpeed", True)
         self.transfers[key] = transfer
         self.transfer_layout.insertWidget(0, transfer)
         return transfer
@@ -528,12 +556,16 @@ class Window(QMainWindow):
                 if not payload:
                     continue
                 key = uuid.uuid4().hex
+                self.transfer_details[key] = dict(peer_name=item.text(0), **{field: list(payload)})
                 self.new_transfer(key, t("发送给 {0}", item.text(0)), peer)
                 self.post({"do": "send", "id": key, "peer": peer, field: payload})
         self.tabs.setCurrentIndex(1)
 
     def device_menu(self, position):
         item = self.devices.itemAt(position)
+        self.target_menu(item, self.devices.viewport().mapToGlobal(position))
+
+    def target_menu(self, item, screen_position):
         if item is None:
             return
         target = default_target(item.data(1, Qt.UserRole), item.data(0, Qt.UserRole), item.text(0))
@@ -542,12 +574,30 @@ class Window(QMainWindow):
         defaults = list(self.settings.get("DefaultDevices", []))
         menu = QMenu(self)
         action = menu.addAction(t("取消默认设备" if target in defaults else "设为默认设备"))
-        if menu.exec(self.devices.viewport().mapToGlobal(position)) == action:
+        if menu.exec(screen_position) == action:
             if target in defaults:
                 defaults.remove(target)
             else:
                 defaults.append(target)
             self.configure({"DefaultDevices": defaults})
+
+    def update_radar(self):
+        self.radar.sync([(key, item.text(0), item.text(1), item.icon(0)) for key, item in self.peers.items()],
+                        [item.data(0, Qt.UserRole) for item in self.devices.selectedItems()],
+                        self.themes.icon(hub_kind(self.settings.get("HubIcon", "auto"))), self.settings.get("DeviceName", "nekodrop"))
+
+    def select_radar_peers(self, keys):
+        self.devices.blockSignals(True)
+        for key, item in self.peers.items(): item.setSelected(key in keys)
+        self.devices.blockSignals(False)
+
+    def drop_on_peer(self, key, urls):
+        values = []
+        for raw in urls:
+            url = QUrl(raw)
+            if url.isLocalFile() and regular_file(url.toLocalFile()): values.append(url.toLocalFile())
+            elif url.scheme() in ("http", "https") and url.host(): values.append(raw)
+        if values and key in self.peers: self.send_payload([self.peers[key]], values)
 
     def sync_drop_window(self):
         if self.settings.get("DragFloatWindow", False):
@@ -766,6 +816,22 @@ class Window(QMainWindow):
         floating = QCheckBox("浮动投递窗口")
         floating.setChecked(self.settings.get("DragFloatWindow", False))
         form.addRow("", floating)
+        view = QComboBox()
+        view.addItem(t("列表"), "list"); view.addItem(t("雷达"), "radar")
+        view.setCurrentIndex(max(0, view.findData(self.settings.get("DeviceView", "list"))))
+        form.addRow("设备视图", view)
+        hub = QComboBox()
+        for label, value in (("自动", "auto"), ("台式电脑", "desktop"), ("笔记本电脑", "laptop")): hub.addItem(t(label), value)
+        hub.setCurrentIndex(max(0, hub.findData(self.settings.get("HubIcon", "auto"))))
+        form.addRow("本机图标", hub)
+        speed = QCheckBox("显示传输速度")
+        speed.setChecked(self.settings.get("ShowTransferSpeed", True))
+        form.addRow("", speed)
+        media = QComboBox()
+        media.addItem(t("兼容格式（JPEG / H.264）"), "compatible")
+        media.addItem(t("原始格式（HEIC / HEVC）"), "original")
+        media.setCurrentIndex(max(0, media.findData(self.settings.get("MediaFormat", "compatible"))))
+        form.addRow("AirDrop 媒体格式", media)
         defaults = QListWidget()
         defaults.setMaximumHeight(90)
         for target in self.settings.get("DefaultDevices", []):
@@ -784,8 +850,11 @@ class Window(QMainWindow):
         apple_login = QPushButton("登录 Apple ID")
 
         def sign_in():
+            self.identity_refresh.stop()
             account = AppleIdDialog(ROOT / "runtime/appleid", identity.text(), self)
+            account.identity_ready.connect(self.identity_refresh.renewed)
             account.identity_ready.connect(lambda path: (identity.setText(path), self.configure({"AppleIdentity": path})))
+            account.finished.connect(lambda _: self.identity_refresh.apply(self.settings))
             self.dialogs.append(account)
             try:
                 account.exec()
@@ -797,6 +866,9 @@ class Window(QMainWindow):
         apple_login.clicked.connect(sign_in)
         apple_row.addWidget(apple_login)
         form.addRow("Apple 身份目录", apple_row)
+        refresh_apple = QCheckBox("自动刷新 Apple 身份和联系人")
+        refresh_apple.setChecked(self.settings.get("AppleRefresh", True))
+        form.addRow("", refresh_apple)
         form.addRow("AirDrop 接收范围", receive)
         xiaomi = QPushButton("小米账号扫码登录")
         xiaomi.clicked.connect(lambda: self.post({"do": "xiaomi_login"}))
@@ -825,6 +897,9 @@ class Window(QMainWindow):
                             "Language": language.currentData(), "Theme": theme.currentData(),
                             "QuickShareHotspot": hotspot.isChecked(), "Hotkey": hotkey.isChecked(),
                             "HotkeyKeys": keys.text().strip(), "DragFloatWindow": floating.isChecked(),
+                            "DeviceView": view.currentData(), "HubIcon": hub.currentData(),
+                            "ShowTransferSpeed": speed.isChecked(), "MediaFormat": media.currentData(),
+                            "AppleRefresh": refresh_apple.isChecked(),
                             "DefaultDevices": self.settings.get("DefaultDevices", []) if defaults.count() else []})
 
     @staticmethod
@@ -911,11 +986,9 @@ class Window(QMainWindow):
                             "RelayRules": [rules.item(i).data(Qt.UserRole) for i in range(rules.count())]})
 
     def record(self, event):
-        entry = dict(event, time=datetime.now().astimezone().isoformat(timespec="seconds"))
+        entry = dict(self.transfer_details.pop(event.get("id"), {}), **event)
         # Persist only terminal results, never pairing payloads or login tokens.
-        with self.history_file.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        self.history.append(html.escape(self.history_text(entry)))
+        self.history.record(entry)
 
     @staticmethod
     def history_text(entry):
@@ -968,6 +1041,7 @@ class Window(QMainWindow):
         if self.stopping:
             return
         self.stopping = True
+        self.identity_refresh.stop()
         self.refresh.stop()
         self.cancel_default_send()
         self.shortcuts.stop()
@@ -1071,6 +1145,9 @@ def main():
                     if command.get("do") == "prepare_update":
                         different = str(ROOT.resolve()) != str(Path(command.get("path", "")).resolve())
                         busy = any(row.cancel.isEnabled() for row in window.transfers.values())
+                        busy = busy or any((isinstance(dialog, AppleIdDialog) and dialog.process.state() != QProcess.NotRunning) or
+                                           (isinstance(dialog, PluginsDialog) and (dialog.task is not None or dialog.store_process.state() != QProcess.NotRunning))
+                                           for dialog in window.dialogs)
                         client.write((json.dumps(dict(ready=not busy, different=different)) + "\n").encode())
                         client.flush()
                         if not different and not busy:
