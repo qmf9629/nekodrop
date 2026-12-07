@@ -35,6 +35,8 @@ for line in sys.stdin:
         reply = dict(id=request['id'], error='No powered Bluetooth adapter')
     else:
         reply = dict(id=request['id'])
+        if operation == 'request_response' and (folder / 'expire-write').exists():
+            reply['error'] = 'GATT request expired'
         if operation == 'adapter':
             reply.update(available=True, peripheral=True, extended=False)
         if operation == 'advertise' and '9999' in request['uuid'] and (folder / 'registration-failure-once').exists():
@@ -45,6 +47,9 @@ for line in sys.stdin:
         if operation == 'advertise' and '8881' in request['uuid']:
             seen.add('advertise')
     print(json.dumps(reply), flush=True)
+    if seen == {'scan', 'advertise'} and (folder / 'expire-write').exists() and not (folder / 'write-emitted').exists():
+        (folder / 'write-emitted').touch()
+        print(json.dumps(dict(event='write', uuid='00009896-0000-1000-8000-00805f9b34fb', request=99, value='e30=', response=False)), flush=True)
     if seen == {'scan', 'advertise'} and (folder / 'crash-once').exists():
         (folder / 'crash-once').unlink()
         os._exit(42)
@@ -123,6 +128,19 @@ class BluezRecovery(unittest.TestCase):
         process = self.start()
         self.wait_for_radio(process)
         self.assertTrue(any('BlueZ registration not ready' in line for line in process.errors))
+
+    def test_expired_write_deferral_cannot_terminate_the_backend(self):
+        (self.work / 'expire-write').touch()
+        process = self.start()
+        self.wait_for_radio(process)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not any(item['method'] == 'request_response' for item in self.calls()):
+            time.sleep(.03)
+        self.assertTrue(any(item['method'] == 'request_response' for item in self.calls()))
+        time.sleep(.15)
+        self.assertIsNone(process.process.poll(), ''.join(process.errors))
+        process.post(dict(do='get'))
+        process.until(lambda event: event.get('event') == 'settings')
 
 
 class Adapter(ServiceInterface):

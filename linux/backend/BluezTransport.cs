@@ -421,6 +421,12 @@ sealed class GattWriteRequest(long request, IBuffer value, bool response, long g
     public void Respond()
     {
         if (Interlocked.Exchange(ref answered, 1) == 0)
-            BluezTransport.Instance.Call("request_response", new() { ["request"] = request }, generation).GetAwaiter().GetResult();
+        {
+            try { BluezTransport.Instance.Call("request_response", new() { ["request"] = request }, generation).GetAwaiter().GetResult(); }
+            // A WinRT-style deferral may complete in an async-void finally
+            // after its peer/worker disappeared. That acknowledgement cannot
+            // be delivered or retried, and must not terminate the backend.
+            catch (Exception error) when (error is IOException or TimeoutException or ObjectDisposedException) { }
+        }
     }
 }
