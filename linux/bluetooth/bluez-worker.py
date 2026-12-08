@@ -7,6 +7,7 @@ This process only translates Bluetooth operations to BlueZ D-Bus and Bleak.
 import asyncio
 import base64
 import json
+import secrets
 import sys
 
 from bleak import BleakClient, BleakScanner
@@ -18,6 +19,18 @@ ROOT = "/org/nekodrop/mta"
 SERVICE = "org.bluez.GattService1"
 CHARACTERISTIC = "org.bluez.GattCharacteristic1"
 ADVERTISEMENT = "org.bluez.LEAdvertisement1"
+MTA_DISCOVERY_UUID = "00008881-0000-1000-8000-00805f9b34fb"
+
+
+def mta_local_name(name, identifier):
+    # OShare's 8881 scanner consumes six ID characters and one device-type
+    # character before the display name; a plain name shorter than eight
+    # characters is discarded (upstream nekodrop issue #389). B denotes a PC.
+    # Leave the complete name within the 31-byte legacy scan-response packet:
+    # two AD bytes + seven ASCII header bytes + up to 22 UTF-8 display bytes.
+    display = "".join(c for c in (name or "") if c.isprintable()).strip() or "nekodrop"
+    display = display.encode("utf-8")[:22].decode("utf-8", errors="ignore")
+    return identifier + "B" + display
 
 
 def emit(**data):
@@ -121,11 +134,12 @@ class Application(ServiceInterface):
 
 
 class Advertisement(ServiceInterface):
-    def __init__(self, uuid, discoverable=False, local_name=None):
+    def __init__(self, uuid, discoverable=False, local_name=None, identifier=None):
         super().__init__(ADVERTISEMENT)
         self.uuid = uuid
         self.discoverable = bool(discoverable)
-        self.local_name = local_name or ""
+        self.local_name = (mta_local_name(local_name, identifier or secrets.token_hex(3).upper())
+                           if uuid == MTA_DISCOVERY_UUID else local_name or "")
         self.path = ROOT + "/advertisement"
 
     @dbus_property(access=PropertyAccess.READ)
@@ -165,6 +179,9 @@ class Worker:
         self.active_services = set()
         self.scanner = None
         self.advertisement = None
+        # Stable across Bluetooth registration retries, without exposing the MAC
+        # or keeping a persistent tracking identifier across application runs.
+        self.discovery_id = secrets.token_hex(3).upper()
         self.application = Application(self)
         self.registered = False
         self.requests = {}
@@ -327,7 +344,8 @@ class Worker:
                         raise
                 self.active_services.add(command["uuid"])
                 if command.get("discoverable") and self.advertisement is None:
-                    adv = Advertisement(command["uuid"], command.get("discoverable", False), command.get("local_name"))
+                    adv = Advertisement(command["uuid"], command.get("discoverable", False),
+                                        command.get("local_name"), self.discovery_id)
                     self.bus.export(adv.path, adv)
                     try:
                         await self.proxy.get_interface("org.bluez.LEAdvertisingManager1").call_register_advertisement(adv.path, {})

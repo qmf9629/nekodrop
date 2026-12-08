@@ -16,14 +16,16 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 
 STATE = Path("/run/nekodrop/radio-state.json")
 MONITOR = "ndmon0"
 MARKER = "nekodrop-awdl-monitor"
 
 
-def run(*args, check=True):
-    return subprocess.run(args, check=check, text=True, capture_output=True, timeout=30)
+def run(*args, check=True, timeout=30):
+    return subprocess.run(args, check=check, text=True, capture_output=True, timeout=timeout,
+                          env=dict(os.environ, LC_ALL="C"))
 
 
 def interface(value):
@@ -37,6 +39,32 @@ def phy_for(name):
     if not target.exists():
         raise RuntimeError(f"{name} is not an nl80211 wireless interface")
     return target.resolve().name
+
+
+def monitor_capabilities(phy):
+    try:
+        result = run("iw", "phy", phy, "info", check=False, timeout=5)
+        if result.returncode:
+            return {"monitor": None, "active_monitor": None, "error": "Could not read wireless driver capabilities"}
+        return {"monitor": bool(re.search(r"^\s*\* monitor\s*$", result.stdout, re.MULTILINE)),
+                "active_monitor": "Device supports active monitor" in result.stdout}
+    except (OSError, subprocess.SubprocessError):
+        return {"monitor": None, "active_monitor": None, "error": "iw capability query is unavailable"}
+
+
+def wait_nm_available(parent):
+    # NetworkManager applies managed=yes asynchronously. Immediately activating
+    # the saved connection can otherwise race its UNAVAILABLE -> DISCONNECTED
+    # transition, leaving recovery pending even though the adapter is healthy.
+    deadline = time.monotonic() + 6
+    while True:
+        result = run("nmcli", "-g", "GENERAL.STATE", "device", "show", parent, check=False, timeout=5)
+        state = result.stdout.strip().split(" ", 1)[0]
+        if result.returncode == 0 and state.isdigit() and int(state) >= 30 and int(state) != 110:
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError("NetworkManager has not made the original wireless adapter available; recovery can be retried")
+        time.sleep(0.2)
 
 
 def write_state(state):
@@ -71,9 +99,14 @@ def restore(state=None):
                 failures.append(result.stderr.strip())
             connection = state.get("connection", "")
             if connection and re.fullmatch(r"[a-fA-F0-9-]{36}", connection):
-                result = run("nmcli", "--wait", "20", "connection", "up", "uuid", connection, "ifname", parent, check=False)
-                if result.returncode:
-                    failures.append(result.stderr.strip())
+                if result.returncode == 0:
+                    try:
+                        wait_nm_available(parent)
+                        result = run("nmcli", "--wait", "20", "connection", "up", "uuid", connection, "ifname", parent, check=False)
+                        if result.returncode:
+                            failures.append(result.stderr.strip())
+                    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+                        failures.append(str(error))
     if failures:
         raise RuntimeError("; ".join(failures))
     STATE.unlink(missing_ok=True)
@@ -86,7 +119,8 @@ def doctor():
             device = (entry / "device").resolve()
             driver = device / "driver"
             cards.append({"interface": entry.name, "phy": (entry / "phy80211").resolve().name,
-                          "driver": driver.resolve().name if driver.exists() else None})
+                          "driver": driver.resolve().name if driver.exists() else None,
+                          **monitor_capabilities((entry / "phy80211").resolve().name)})
     ufw_enabled = None
     try:
         ufw_enabled = any(line.strip().lower() == 'enabled=yes'
@@ -112,6 +146,13 @@ def serve(args):
         raise RuntimeError("Select the wireless interface explicitly with --interface")
     parent = interface(args.interface)
     phy = phy_for(parent)
+    capabilities = monitor_capabilities(phy)
+    if capabilities["active_monitor"] is False:
+        # NL80211_FEATURE_ACTIVE_MONITOR guarantees ACKs to the monitor MAC.
+        # A passive monitor can see discovery frames but cannot provide the
+        # reliable unicast link needed by AirDrop. Check before disconnecting.
+        raise RuntimeError(f"{parent} ({phy}) does not support active monitor (NL80211_FEATURE_ACTIVE_MONITOR); "
+                           "AWDL requires a driver/adapter that acknowledges monitor-interface unicast frames")
     if (Path("/sys/class/net") / MONITOR).exists():
         raise RuntimeError(f"{MONITOR} already exists; refusing to take over an existing interface")
     if Path("/sys/class/net/awdl0").exists():
@@ -153,6 +194,7 @@ def serve(args):
             if process.poll() is not None:
                 raise RuntimeError(f"OWL exited with code {process.returncode}")
     finally:
+        failing = sys.exc_info()[0] is not None
         if process is not None and process.poll() is None:
             process.terminate()
             try:
@@ -160,7 +202,14 @@ def serve(args):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
-        restore(state)
+        try:
+            restore(state)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            if not failing:
+                raise
+            # Report recovery separately instead of hiding OWL's original
+            # failure; ExecStopPost will retry the retained state.
+            print(f"nekodrop-awdl: Wi-Fi recovery pending: {error}", file=sys.stderr, flush=True)
 
 
 def main():

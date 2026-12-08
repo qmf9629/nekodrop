@@ -214,8 +214,37 @@ class AdvertisementProperties(unittest.TestCase):
     def test_local_name_is_not_duplicated_in_includes(self):
         advertisement = self.module().Advertisement('00008881-0000-1000-8000-00805f9b34fb', True, 'CachyOS')
         self.assertTrue(advertisement.Discoverable)
-        self.assertEqual(advertisement.LocalName, 'CachyOS')
+        self.assertEqual(advertisement.LocalName[7:], 'CachyOS')
         self.assertEqual(advertisement.Includes, [])
+
+    def test_oshare_scanner_can_parse_a_short_computer_name(self):
+        # ColorOS 17.x ignores names shorter than eight characters, then
+        # removes a six-character ID and one device type before displaying it.
+        advertisement = self.module().Advertisement('00008881-0000-1000-8000-00805f9b34fb',
+                                                   True, 'CachyOS', 'A1B2C3')
+        record = advertisement.LocalName
+        self.assertGreaterEqual(len(record), 8)
+        self.assertEqual(record[:6], 'A1B2C3')
+        self.assertEqual(record[6], 'B')
+        self.assertEqual(record[7:], 'CachyOS')
+
+    def test_oshare_name_fits_legacy_scan_response_and_preserves_utf8(self):
+        module = self.module()
+        for display in ('a' * 80, '电脑📦' * 20, '', '\x00\n'):
+            with self.subTest(display=display):
+                advertisement = module.Advertisement(module.MTA_DISCOVERY_UUID, True, display, 'A1B2C3')
+                raw = advertisement.LocalName.encode('utf-8')
+                self.assertLessEqual(len(raw) + 2, 31, 'AD length and type need two scan-response bytes')
+                self.assertEqual(raw.decode('utf-8')[:7], 'A1B2C3B')
+                name = raw.decode('utf-8')[7:]
+                self.assertTrue(name)
+                self.assertNotIn('\ufffd', name)
+                if display and display.isprintable():
+                    self.assertTrue(display.startswith(name))
+
+    def test_non_mta_advertisements_keep_their_original_name(self):
+        advertisement = self.module().Advertisement('00009999-0000-1000-8000-00805f9b34fb', True, 'CachyOS')
+        self.assertEqual(advertisement.LocalName, 'CachyOS')
 
 
 if __name__ == '__main__':

@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Linux integration checks against the real built protocol host and engines."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr
 import hashlib
 from http.client import HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -16,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from urllib.parse import urlencode
 from unittest.mock import patch
@@ -444,7 +447,7 @@ class RadioRecovery(unittest.TestCase):
 
             def command(*args, **kwargs):
                 failed = args[:4] == ("nmcli", "--wait", "20", "connection")
-                return subprocess.CompletedProcess(args, int(failed), "", "saved connection is unavailable" if failed else "")
+                return subprocess.CompletedProcess(args, int(failed), "30 (disconnected)", "saved connection is unavailable" if failed else "")
 
             snapshot = {"interface": "wlan-test", "monitor": "ndmon0", "phy": "phy-test", "nm_changed": True,
                         "connection": "11111111-1111-1111-1111-111111111111"}
@@ -456,6 +459,64 @@ class RadioRecovery(unittest.TestCase):
                 self.assertIn(unittest.mock.call("iw", "dev", "ndmon0", "del", check=False), commands.call_args_list)
                 self.assertIn(unittest.mock.call("nmcli", "device", "set", "wlan-test", "managed", "yes", check=False), commands.call_args_list)
             self.assertTrue(path.exists())
+
+    def test_active_monitor_is_checked_before_disconnecting_wifi(self):
+        radio = self.module()
+        args = SimpleNamespace(interface="wlan-test", mode="on-demand", channel=149, owl="not-used")
+        with patch.object(radio, "phy_for", return_value="phy-test"), \
+                patch.object(radio, "monitor_capabilities", return_value={"monitor": True, "active_monitor": False}), \
+                patch.object(radio, "write_state") as state, patch.object(radio, "run") as commands, \
+                patch.object(radio.subprocess, "Popen") as start:
+            with self.assertRaisesRegex(RuntimeError, "does not support active monitor"):
+                radio.serve(args)
+        commands.assert_not_called()
+        state.assert_not_called()
+        start.assert_not_called()
+
+    def test_monitor_capabilities_distinguish_passive_active_and_unknown(self):
+        radio = self.module()
+        passive = "Wiphy phy-test\n\tSupported interface modes:\n\t\t * monitor\n"
+        for code, output, expected in ((0, passive, False),
+                (0, passive + "Device supports active monitor (which will ACK incoming frames)\n", True),
+                (1, "", None)):
+            with self.subTest(expected=expected), patch.object(radio, "run",
+                    return_value=subprocess.CompletedProcess([], code, output, "")):
+                capabilities = radio.monitor_capabilities("phy-test")
+                self.assertIs(capabilities["active_monitor"], expected)
+                if expected is not None:
+                    self.assertTrue(capabilities["monitor"])
+
+    def test_reconnect_waits_for_networkmanager_to_make_the_device_available(self):
+        radio = self.module()
+        replies = [subprocess.CompletedProcess([], 0, state, "")
+                   for state in ("20 (unavailable)", "20 (unavailable)", "30 (disconnected)")]
+        with patch.object(radio, "run", side_effect=replies) as commands, \
+                patch.object(radio.time, "sleep"):
+            radio.wait_nm_available("wlan-test")
+        self.assertEqual(commands.call_count, 3)
+
+    def test_owl_failure_is_not_hidden_by_a_secondary_recovery_error(self):
+        radio = self.module()
+        with tempfile.TemporaryDirectory() as work:
+            owl = Path(work) / "owl"
+            owl.write_text("fixture")
+            owl.chmod(0o700)
+            args = SimpleNamespace(interface="wlan-test", mode="dedicated", channel=149, owl=str(owl))
+            errors = io.StringIO()
+            with patch.object(radio, "phy_for", return_value="phy-test"), \
+                    patch.object(radio, "monitor_capabilities", return_value={"active_monitor": True}), \
+                    patch.object(Path, "exists", return_value=False), \
+                    patch.object(radio, "run", return_value=subprocess.CompletedProcess([], 0, "", "")), \
+                    patch.object(radio, "write_state"), patch.object(radio.signal, "signal"), \
+                    patch.object(radio.subprocess, "Popen") as start, \
+                    patch.object(radio, "restore", side_effect=RuntimeError("recovery fixture failed")), \
+                    patch.object(radio.threading, "Event") as event, redirect_stderr(errors):
+                event.return_value.wait.return_value = False
+                start.return_value.poll.return_value = 7
+                start.return_value.returncode = 7
+                with self.assertRaisesRegex(RuntimeError, "OWL exited with code 7"):
+                    radio.serve(args)
+            self.assertIn("Wi-Fi recovery pending: recovery fixture failed", errors.getvalue())
 
     def test_doctor_requires_no_privileges_or_mutating_commands(self):
         result = subprocess.run([sys.executable, str(REPO / "linux/radio.py"), "--doctor"],

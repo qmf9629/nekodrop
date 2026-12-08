@@ -2,7 +2,7 @@
 
 上游：[zheznanohana/nekodrop](https://github.com/zheznanohana/nekodrop)。开发仓库：[qmf9629/nekodrop](https://github.com/qmf9629/nekodrop)，分支 `linux-port`。所有修改和 PR 均提交到这个 fork。
 
-这是可构建、可运行的原生 Linux 开发版本，**尚未达到完整功能对等或经过实机收发认证**。Windows 驱动、Wintun、WPF 均不在 Linux 执行路径上。桌面使用 Qt，协议后台使用 .NET 8，蓝牙使用 BlueZ，AWDL 使用 Linux 内核网卡驱动、nl80211、libpcap 和修补后的 OWL。
+这是可构建、可运行的原生 Linux 开发版本，**尚未达到完整功能对等**；已通过的实机组合逐项记录在 [Linux 实机验收](LINUX-HARDWARE-TESTS.md)。Windows 驱动、Wintun、WPF 均不在 Linux 执行路径上。桌面使用 Qt，协议后台使用 .NET 8，蓝牙使用 BlueZ，AWDL 使用 Linux 内核网卡驱动、nl80211、libpcap 和修补后的 OWL。
 
 ## 已接入的功能与验证边界
 
@@ -11,14 +11,16 @@
 | 桌面 | 原生 Qt 收发窗口、列表/雷达/网格、Finder 风格布局、多选拖放、可搜索历史、照片预览/HEIC 副本、原生剪贴板、传输速度、托盘、语言、主题包、自启动、门户全局快捷键、浮动投递窗口、默认设备 | 真实后台启动渲染、42 台测试设备的选择/投递、历史限额/路径检查、真实 HEIC 解码/转码、Notes 解析、图片/文件剪贴板、私有门户 D-Bus、GIO 启动；实际快捷键授权仍需验证 |
 | 规则中继 | 复用上游规则格式及设备匹配，在 AirDrop/MTA/LocalSend 之间转发已确认接收的文件 | 真实 LocalSend 接收及 HTTP 转发，目标拒收、离线、规则关闭、同名来源不匹配；跨手机协议仍需实机验证 |
 | AirDrop | 固定引擎、Linux IPv6、XDG 身份、BlueZ Apple 广播、身份导入、原生 Apple ID 登录/验证码/刷新/联系人同步 | IPv6/TLS 回环、原生密码学、ADI ELF 加载、取消清理、凭据加密；尚未输入账户凭据或验证 Apple 实机 |
-| AWDL | 固定 OWL 版本，上游接收安全修复；独立 systemd 无线服务 | Linux 编译和 OWL 的 52 项测试；未启动本机无线服务 |
+| AWDL | 固定 OWL 版本，上游接收安全修复；独立 systemd 无线服务 | Linux 编译和 OWL 的 52 项测试；本机 iwlwifi 实测拒绝 active monitor，启动失败后 Wi-Fi 已恢复，AirDrop 无线链路仍阻塞 |
 | LocalSend v2 | 直接编译上游 C# 协议文件；Linux 设备标识、私钥权限、原子文件发布 | 真实 HTTPS 接收、HTTP 发送、文件内容校验，以及上游取消/异常测试 |
-| MTA v2 | 直接编译上游 C# 协议，蓝牙通过 D-Bus/Bleak 转接到 BlueZ；保留 HTTPS/WSS、密钥协商、ZIP 流式收发 | 收包/取消/并发发布、真实 TLS 重试和 BlueZ 广告测试；模拟 BLE 手机完成 ECDH、WSS 协商及真实 HTTPS ZIP 下载并逐字节核对；OPPO 接受后连接失败，完整实机双向收发待验证 |
+| MTA v2 | 直接编译上游 C# 协议，蓝牙通过 D-Bus/Bleak 转接到 BlueZ；保留 HTTPS/WSS、密钥协商、ZIP 流式收发 | 收包/取消/并发发布、真实 TLS 重试和 BlueZ 广告测试；模拟 BLE 手机完成 ECDH、WSS 协商及真实 HTTPS ZIP 下载并逐字节核对；Find X8s / ColorOS 17 的 OPPO 互传已实测双向发现和文件收发 |
 | 小米互传 | 直接复用 QR 接收、Lyra、KCP、mDNS、同账号认证；Qt 登录二维码入口 | 上游协议、身份、密码学、二维码、下载和 MD5 自检；未验证手机 |
 | Quick Share | 共享加密协议进程，LAN、BLE 发现/广播/GATT、动态 SDP/RFCOMM、可选 NetworkManager 热点升级 | 协议自检、真实 BlueZ 注册/广播/扫描/退出、流式代理、后台启停；热点恢复为模拟测试，尚未改变 Wi-Fi 或手机互通 |
 | 华为分享 | 原有独立 anDrop 协议进程；修复 POSIX 排他发布和 XDG 身份路径 | 进程和本地传输适配自检；未验证华为实机 |
 
 当前开发机是 CachyOS x86_64、`iwlwifi`。**Windows 支持列表不能用于推断 Linux 网卡支持**：Linux 必须由当前内核驱动支持监听和注入。上游 Windows 用户态固件的双 MAC 并发能力还没有移植，因此此版本不承诺“Wi-Fi 上网与 AWDL 同时工作”。
+
+2026-12-08 本机实测中，iwlwifi 拒绝 OWL 请求的 active monitor：`Operation not supported`。普通 monitor 能力不足以替代它；active monitor 让驱动确认发给该接口的单播包。`--doctor` 分别报告 `monitor` 与 `active_monitor`，服务在断开 Wi-Fi 前检查能力；已知不支持时提前退出，不再切网后尝试。能力未知时仍由实际驱动操作决定。当前 AirDrop 后端需要支持该能力的网卡/驱动，或后续另行实现并实测其他无线后端。
 
 ## 构建
 
@@ -84,7 +86,9 @@ sudo ufw allow in on wlan0 proto udp from 192.168.34.0/24 to any port 38772:3878
 
 不需要关闭整个防火墙。删除规则时使用相同命令，在 allow 前添加 delete。程序不自动改系统防火墙；其他防火墙需建立同等作用域的规则。
 
-Linux 的 MTA 广告显式声明可发现标志及设备名；不同时请求 BlueZ 的 local-name include。传输阶段保存在 XDG_STATE_HOME/nekodrop/mta.log（默认 ~/.local/state/nekodrop/mta.log；0600，最多当前及上一份各约 1 MiB），包含监听地址/端口、BLE 初始化、LAN offer、TCP/TLS、WSS 和下载状态，不保存协议正文、文件名、文件内容、密钥或下载令牌。桌面“日志”页仍保留更详细的本次运行错误。查看最近的阶段：
+Linux 的 MTA 广告显式声明可发现标志；8881 的 LocalName 使用 OShare 要求的“6 位临时 ID＋1 位类型＋显示名”。直接广播 CachyOS 这类少于 8 字符的名字会被 ColorOS 17.x 丢弃；更长的普通名字也会丢失前 7 字符。Linux 通过每次启动随机生成的协议 ID 保留完整显示名，无需修改系统主机名。扫描响应中的名称字段限制为 29 字节，按 UTF-8 边界截短过长的显示名；不同时请求 BlueZ 的 local-name include。该格式依据上游问题 #389 的实测分析，手机兼容性仍逐机验证。
+
+传输阶段保存在 XDG_STATE_HOME/nekodrop/mta.log（默认 ~/.local/state/nekodrop/mta.log；0600，最多当前及上一份各约 1 MiB），包含接收端 GATT 状态读取/通知订阅/写入阶段、监听地址/端口、BLE 初始化、LAN offer、TCP/TLS、WSS 和下载状态，不保存协议正文、文件名、文件内容、密钥或下载令牌。桌面“日志”页仍保留更详细的本次运行错误。查看最近的阶段：
 
 ~~~bash
 tail -n 80 ~/.local/state/nekodrop/mta.log
@@ -155,7 +159,7 @@ sudo systemctl stop nekodrop-awdl@wlan0
 sudo /usr/bin/python3 /usr/lib/nekodrop/radio.py --restore
 ```
 
-本次开发会话被宿主设置了 `no_new_privs`，`sudo` 无法获得 root；因此没有改变当前 `wlan0` 的模式和连接，没有对 Apple 设备作实机成功声明。
+开发代理被宿主设置了 `no_new_privs`，`sudo` 无法获得 root；系统安装和启动由用户在本机终端执行。本机已实测启动失败后的 Wi-Fi 恢复；没有对 Apple 设备作无线收发成功声明。NetworkManager 的 managed 状态恢复后，服务等待设备变为可用再激活保存的连接；OWL 失败与恢复失败分别记录，`ExecStopPost` 可重试保留的恢复状态。
 
 若 UFW 启用，在安装上述应用配置后，只向 AWDL 接口开放 IPv6 链路本地流量：
 

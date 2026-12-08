@@ -804,6 +804,7 @@ public sealed class MtaEngine : IShareProtocol
             byte[] snap;
             lock (_lock) snap = _rxStateBytes;
             int off = (int)req.Offset;
+            if (off == 0) Trace("BLE receiver state read (9898)");
             if (off <= snap.Length) req.RespondWithValue(ToBuf(snap[off..]));
             else req.RespondWithProtocolError(GattProtocolError.InvalidOffset);
         }
@@ -828,7 +829,10 @@ public sealed class MtaEngine : IShareProtocol
         try
         {
             if (sender.SubscribedClients.Count > 0)
+            {
+                Trace("BLE receiver notifications subscribed (9895)");
                 await sender.NotifyValueAsync(ToBuf(Encoding.UTF8.GetBytes("ready")));
+            }
         }
         catch (Exception) { }
     }
@@ -842,6 +846,7 @@ public sealed class MtaEngine : IShareProtocol
             var req = await args.GetRequestAsync();
             if (req is null) return;
             text = Encoding.UTF8.GetString(FromBuf(req.Value));
+            Trace($"BLE receiver control write (9896, {req.Value.Length} bytes)");
             if (req.Option == GattWriteOption.WriteWithResponse) req.Respond();
         }
         catch (Exception) { deferral.Complete(); return; }
