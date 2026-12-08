@@ -51,6 +51,7 @@ static class Program
             var mta = await MtaReceiveSelfTest.RunAsync();
             result |= mta;
             if (mta == 0) Console.WriteLine("PASS MTA streaming, cancellation, same-name directory, atomic concurrent publication and thumbnail validation");
+            result |= await MtaTransportSelfTest.RunAsync();
             return result;
         }
         Settings settings;

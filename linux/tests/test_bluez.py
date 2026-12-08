@@ -129,6 +129,15 @@ class BluezRecovery(unittest.TestCase):
         self.wait_for_radio(process)
         self.assertTrue(any('BlueZ registration not ready' in line for line in process.errors))
 
+    def test_receiver_advertisement_sets_a_name_and_discoverable_flag(self):
+        process = self.start()
+        self.wait_for_radio(process)
+        advertisements = [item for item in self.calls()
+                          if item['method'] == 'advertise' and '8881' in item['uuid']]
+        self.assertTrue(advertisements)
+        self.assertTrue(advertisements[-1].get('discoverable'))
+        self.assertEqual(advertisements[-1].get('local_name'), 'Bluetooth recovery fixture')
+
     def test_expired_write_deferral_cannot_terminate_the_backend(self):
         (self.work / 'expire-write').touch()
         process = self.start()
@@ -192,6 +201,21 @@ class BluezBusChanges(unittest.IsolatedAsyncioTestCase):
     async def test_private_bus_power_off_invalidates_the_worker(self):
         self.adapter.emit_properties_changed({'Powered': False})
         await asyncio.wait_for(self.worker.lost.wait(), 3)
+
+
+class AdvertisementProperties(unittest.TestCase):
+    @staticmethod
+    def module():
+        spec = importlib.util.spec_from_file_location('bluez_worker_properties', REPO / 'linux/bluetooth/bluez-worker.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_local_name_is_not_duplicated_in_includes(self):
+        advertisement = self.module().Advertisement('00008881-0000-1000-8000-00805f9b34fb', True, 'CachyOS')
+        self.assertTrue(advertisement.Discoverable)
+        self.assertEqual(advertisement.LocalName, 'CachyOS')
+        self.assertEqual(advertisement.Includes, [])
 
 
 if __name__ == '__main__':

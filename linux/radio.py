@@ -87,9 +87,21 @@ def doctor():
             driver = device / "driver"
             cards.append({"interface": entry.name, "phy": (entry / "phy80211").resolve().name,
                           "driver": driver.resolve().name if driver.exists() else None})
+    ufw_enabled = None
+    try:
+        ufw_enabled = any(line.strip().lower() == 'enabled=yes'
+                          for line in Path('/etc/ufw/ufw.conf').read_text().splitlines())
+    except OSError:
+        pass
+    unit = 'nekodrop-awdl@.service'
+    service_installed = any((Path(folder) / unit).is_file()
+                            for folder in ('/etc/systemd/system', '/usr/lib/systemd/system', '/lib/systemd/system'))
     return {"platform": sys.platform, "uid": os.geteuid(), "wireless": cards,
             "tools": {name: shutil.which(name) for name in ("iw", "ip", "nmcli", "openssl", "systemctl")},
             "tun": Path("/dev/net/tun").exists(), "awdl0": Path("/sys/class/net/awdl0").exists(),
+            "awdl_service_installed": service_installed,
+            "firewall": {"ufw_config_enabled": ufw_enabled, "mta_tcp": "38771:38779", "mta_udp": "38772:38780",
+                         "note": "BLE requests bypass the IP firewall; MTA requires inbound TCP on the selected LAN. Check active rules as root."},
             "recovery_pending": STATE.exists(),
             "modes": ["dedicated", "on-demand"],
             "note": "On-demand pauses Wi-Fi until the service stops. Linux concurrent Wi-Fi/AWDL is not yet validated."}

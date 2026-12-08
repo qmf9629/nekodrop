@@ -121,9 +121,11 @@ class Application(ServiceInterface):
 
 
 class Advertisement(ServiceInterface):
-    def __init__(self, uuid):
+    def __init__(self, uuid, discoverable=False, local_name=None):
         super().__init__(ADVERTISEMENT)
         self.uuid = uuid
+        self.discoverable = bool(discoverable)
+        self.local_name = local_name or ""
         self.path = ROOT + "/advertisement"
 
     @dbus_property(access=PropertyAccess.READ)
@@ -133,6 +135,20 @@ class Advertisement(ServiceInterface):
     @dbus_property(access=PropertyAccess.READ)
     def ServiceUUIDs(self) -> "as":
         return [self.uuid]
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Discoverable(self) -> "b":
+        return self.discoverable
+
+    @dbus_property(access=PropertyAccess.READ)
+    def Includes(self) -> "as":
+        # BlueZ rejects an advertisement that provides LocalName and also asks
+        # for the local-name include. LocalName already emits the name.
+        return []
+
+    @dbus_property(access=PropertyAccess.READ)
+    def LocalName(self) -> "s":
+        return self.local_name
 
     @method()
     def Release(self):
@@ -311,7 +327,7 @@ class Worker:
                         raise
                 self.active_services.add(command["uuid"])
                 if command.get("discoverable") and self.advertisement is None:
-                    adv = Advertisement(command["uuid"])
+                    adv = Advertisement(command["uuid"], command.get("discoverable", False), command.get("local_name"))
                     self.bus.export(adv.path, adv)
                     try:
                         await self.proxy.get_interface("org.bluez.LEAdvertisingManager1").call_register_advertisement(adv.path, {})

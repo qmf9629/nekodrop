@@ -1,0 +1,9 @@
+[NekoDrop MTA]
+title=nekodrop Android Share
+description=MTA v2 LAN file transfer and optional bandwidth measurement; restrict to a trusted LAN subnet
+ports=38771:38779/tcp|38772:38780/udp
+
+[NekoDrop AirDrop]
+title=nekodrop AirDrop on AWDL
+description=AirDrop over awdl0; restrict to the AWDL interface and IPv6 link-local source addresses
+ports=8771:8779,18771:18779,28771:28779/tcp|5353/udp

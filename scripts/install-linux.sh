@@ -28,5 +28,10 @@ case "${1:---user}" in
     systemctl daemon-reload
     printf '%s\n' 'Installed radio service. Configure /etc/nekodrop/radio.conf, then start nekodrop-awdl@<interface>.'
     ;;
-  *) printf '%s\n' 'Usage: scripts/install-linux.sh [--user|--rollback-user|--uninstall-user|--system-radio]' >&2; exit 1 ;;
+  --system-firewall)
+    if [[ "$EUID" != 0 ]]; then printf '%s\n' 'The firewall profile installation needs root.' >&2; exit 1; fi
+    install -Dm644 "$nekodrop_source/packaging/ufw-nekodrop" /etc/ufw/applications.d/nekodrop
+    printf '%s\n' 'Installed UFW application profiles. No rules were opened. Allow only the chosen LAN subnet or AWDL interface.'
+    ;;
+  *) printf '%s\n' 'Usage: scripts/install-linux.sh [--user|--rollback-user|--uninstall-user|--system-radio|--system-firewall]' >&2; exit 1 ;;
 esac

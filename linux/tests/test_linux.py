@@ -78,7 +78,7 @@ class JsonProcess:
 
 
 def environment(work):
-    env = dict(os.environ, XDG_CONFIG_HOME=str(work / "config"), XDG_DATA_HOME=str(work / "data"),
+    env = dict(os.environ, XDG_CONFIG_HOME=str(work / "config"), XDG_DATA_HOME=str(work / "data"), XDG_STATE_HOME=str(work / "state"),
                NEKODROP_RUNTIME=str(DIST / "runtime"), NEKODROP_PYTHON=sys.executable)
     return env
 

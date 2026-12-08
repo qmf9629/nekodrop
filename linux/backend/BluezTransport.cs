@@ -308,6 +308,7 @@ sealed class GattServiceProviderAdvertisingParameters
 {
     public bool IsConnectable { get; init; }
     public bool IsDiscoverable { get; init; }
+    public string? LocalName { get; init; }
 }
 sealed record GattServiceProviderResult(BluetoothError Error, GattServiceProvider ServiceProvider);
 sealed record GattLocalCharacteristicResult(GattLocalCharacteristic Characteristic);
@@ -335,7 +336,13 @@ sealed class GattServiceProvider(Guid uuid, long generation)
         BluezTransport.Instance.Signal += OnSignal;
         try
         {
-            BluezTransport.Instance.Call("advertise", new() { ["uuid"] = uuid.ToString(), ["discoverable"] = options.IsDiscoverable }, generation).GetAwaiter().GetResult();
+            var args = new JsonObject
+            {
+                ["uuid"] = uuid.ToString(),
+                ["discoverable"] = options.IsDiscoverable,
+            };
+            if (!string.IsNullOrWhiteSpace(options.LocalName)) args["local_name"] = options.LocalName;
+            BluezTransport.Instance.Call("advertise", args, generation).GetAwaiter().GetResult();
             AdvertisementStatus = GattServiceProviderAdvertisementStatus.Started;
         }
         catch

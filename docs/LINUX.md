@@ -13,7 +13,7 @@
 | AirDrop | 固定引擎、Linux IPv6、XDG 身份、BlueZ Apple 广播、身份导入、原生 Apple ID 登录/验证码/刷新/联系人同步 | IPv6/TLS 回环、原生密码学、ADI ELF 加载、取消清理、凭据加密；尚未输入账户凭据或验证 Apple 实机 |
 | AWDL | 固定 OWL 版本，上游接收安全修复；独立 systemd 无线服务 | Linux 编译和 OWL 的 52 项测试；未启动本机无线服务 |
 | LocalSend v2 | 直接编译上游 C# 协议文件；Linux 设备标识、私钥权限、原子文件发布 | 真实 HTTPS 接收、HTTP 发送、文件内容校验，以及上游取消/异常测试 |
-| MTA v2 | 直接编译上游 C# 协议，蓝牙通过 D-Bus/Bleak 转接到 BlueZ；保留 HTTPS/WSS、密钥协商、ZIP 流式收发 | 原有收包/取消/并发发布测试；本机 BlueZ GATT 广播、扫描与退出；未验证安卓实机 |
+| MTA v2 | 直接编译上游 C# 协议，蓝牙通过 D-Bus/Bleak 转接到 BlueZ；保留 HTTPS/WSS、密钥协商、ZIP 流式收发 | 收包/取消/并发发布、真实 TLS 重试和 BlueZ 广告测试；模拟 BLE 手机完成 ECDH、WSS 协商及真实 HTTPS ZIP 下载并逐字节核对；OPPO 接受后连接失败，完整实机双向收发待验证 |
 | 小米互传 | 直接复用 QR 接收、Lyra、KCP、mDNS、同账号认证；Qt 登录二维码入口 | 上游协议、身份、密码学、二维码、下载和 MD5 自检；未验证手机 |
 | Quick Share | 共享加密协议进程，LAN、BLE 发现/广播/GATT、动态 SDP/RFCOMM、可选 NetworkManager 热点升级 | 协议自检、真实 BlueZ 注册/广播/扫描/退出、流式代理、后台启停；热点恢复为模拟测试，尚未改变 Wi-Fi 或手机互通 |
 | 华为分享 | 原有独立 anDrop 协议进程；修复 POSIX 排他发布和 XDG 身份路径 | 进程和本地传输适配自检；未验证华为实机 |
@@ -61,6 +61,34 @@ NEKODROP_DOTNET=/absolute/path/to/dotnet bash scripts/build-linux.sh
 首次仅启用 AirDrop，其他协议在窗口下方打开。未启动无线服务时，AirDrop 显示等待连接；LocalSend 等 LAN 协议可以独立使用。要与 LocalSend 客户端互传，启用 LocalSend，保持双方处于同一局域网并允许 UDP/TCP 53317。Quick Share 使用 TCP 53318 和 mDNS；华为分享使用 UDP 5684 和协商的数据连接。程序不会自动调整防火墙。
 
 多网卡时，MTA、Quick Share、华为和插件优先使用物理网卡，再按默认路由 metric 选 LAN；已知对方地址时，MTA 选择匹配对方子网的地址，避免把备用有线或 Docker 地址广播到 Wi-Fi 手机。用 nekodrop --network-info 只读查看所选 IPv4 地址和前缀。工作进程在网络变化后更新，有活动传输时推迟重启。
+
+### MTA 发现与连接排障
+
+MTA 的 BLE 请求不经过 IP 防火墙。手机能显示电脑发送的请求，但点接受后失败时，需检查手机到电脑 LAN 地址的 TCP 38771–38779；UDP 38772–38780 用于测速。电脑与手机应能在同一局域网互访，访客 Wi-Fi/AP 隔离也可能阻断该连接。接收方向的 WSS/HTTP 固定直连手机地址，不走桌面 HTTP 代理；手机 LAN 服务尚未启动时，每次重试使用新的 WebSocket。
+
+使用 UFW 的主机，可先安装随程序提供的应用配置（不自动开放端口）：
+
+~~~bash
+sudo bash scripts/install-linux.sh --system-firewall
+# 示例：先用 --network-info 核对接口和网段，并替换为实际的可信 Wi-Fi 子网。
+sudo ufw allow in on wlan0 from 192.168.34.0/24 to any app 'NekoDrop MTA'
+sudo ufw status numbered
+~~~
+
+也可直接指定端口，无需安装配置：
+
+~~~bash
+sudo ufw allow in on wlan0 proto tcp from 192.168.34.0/24 to any port 38771:38779 comment 'nekodrop MTA LAN'
+sudo ufw allow in on wlan0 proto udp from 192.168.34.0/24 to any port 38772:38780 comment 'nekodrop MTA LAN'
+~~~
+
+不需要关闭整个防火墙。删除规则时使用相同命令，在 allow 前添加 delete。程序不自动改系统防火墙；其他防火墙需建立同等作用域的规则。
+
+Linux 的 MTA 广告显式声明可发现标志及设备名；不同时请求 BlueZ 的 local-name include。传输阶段保存在 XDG_STATE_HOME/nekodrop/mta.log（默认 ~/.local/state/nekodrop/mta.log；0600，最多当前及上一份各约 1 MiB），包含监听地址/端口、BLE 初始化、LAN offer、TCP/TLS、WSS 和下载状态，不保存协议正文、文件名、文件内容、密钥或下载令牌。桌面“日志”页仍保留更详细的本次运行错误。查看最近的阶段：
+
+~~~bash
+tail -n 80 ~/.local/state/nekodrop/mta.log
+~~~
 
 后台保留上游的逐行 JSON 命令接口，适合无界面使用：
 
@@ -128,6 +156,14 @@ sudo /usr/bin/python3 /usr/lib/nekodrop/radio.py --restore
 ```
 
 本次开发会话被宿主设置了 `no_new_privs`，`sudo` 无法获得 root；因此没有改变当前 `wlan0` 的模式和连接，没有对 Apple 设备作实机成功声明。
+
+若 UFW 启用，在安装上述应用配置后，只向 AWDL 接口开放 IPv6 链路本地流量：
+
+~~~bash
+sudo ufw allow in on awdl0 from fe80::/10 to any app 'NekoDrop AirDrop'
+~~~
+
+没有 awdl0 或服务未运行时，iPhone 的原生 AirDrop 无法靠开启桌面开关完成发现。Apple ID 登录用于身份及联系人模式，不能代替 AWDL 无线链路。
 
 ## 安装桌面入口与数据位置
 
