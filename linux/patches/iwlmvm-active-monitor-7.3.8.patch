@@ -1,0 +1,93 @@
+From: NekoDrop Linux port
+Subject: [EXPERIMENTAL] iwlwifi: add active monitor support to iwlmvm
+Base: CachyOS 7.3.8-1 source
+
+This opt-in experiment advertises active monitor support on iwlmvm device
+families 22000 and newer, and configures both legacy and MLD firmware
+sniffer stations with the monitor VIF address. Hardware ACK behavior
+remains unverified.
+
+--- a/drivers/net/wireless/intel/iwlwifi/mvm/mac80211.c
++++ b/drivers/net/wireless/intel/iwlwifi/mvm/mac80211.c
+@@ -518,6 +518,11 @@
+ 		NL80211_FEATURE_SCAN_RANDOM_MAC_ADDR |
+ 		NL80211_FEATURE_ND_RANDOM_MAC_ADDR;
+ 
++	/* Experimental: verify firmware ACK behavior on each device family. */
++	if (iwlmvm_mod_params.active_monitor &&
++	    mvm->trans->mac_cfg->device_family >= IWL_DEVICE_FAMILY_22000)
++		hw->wiphy->features |= NL80211_FEATURE_ACTIVE_MONITOR;
++
+ 	hw->sta_data_size = sizeof(struct iwl_mvm_sta);
+ 	hw->vif_data_size = sizeof(struct iwl_mvm_vif);
+ 	hw->chanctx_data_size = sizeof(u16);
+--- a/drivers/net/wireless/intel/iwlwifi/mvm/mvm.h
++++ b/drivers/net/wireless/intel/iwlwifi/mvm/mvm.h
+@@ -85,9 +85,11 @@
+ /**
+  * struct iwl_mvm_mod_params - module parameters for iwlmvm
+  * @power_scheme: one of enum iwl_power_scheme
++ * @active_monitor: experimental active monitor support
+  */
+ struct iwl_mvm_mod_params {
+ 	int power_scheme;
++	bool active_monitor;
+ };
+ extern struct iwl_mvm_mod_params iwlmvm_mod_params;
+ 
+--- a/drivers/net/wireless/intel/iwlwifi/mvm/ops.c
++++ b/drivers/net/wireless/intel/iwlwifi/mvm/ops.c
+@@ -41,7 +41,12 @@
+ 
+ struct iwl_mvm_mod_params iwlmvm_mod_params = {
+ 	.power_scheme = IWL_POWER_SCHEME_BPS,
++	.active_monitor = true,
+ };
++module_param_named(active_monitor, iwlmvm_mod_params.active_monitor, bool, 0444);
++MODULE_PARM_DESC(active_monitor,
++		 "Enable experimental active monitor mode (default: true)");
++MODULE_VERSION("nekodrop-active-monitor-7.3.8-1");
+ 
+ module_param_named(power_scheme, iwlmvm_mod_params.power_scheme, int, 0444);
+ MODULE_PARM_DESC(power_scheme,
+--- a/drivers/net/wireless/intel/iwlwifi/mvm/sta.c
++++ b/drivers/net/wireless/intel/iwlwifi/mvm/sta.c
+@@ -2272,11 +2272,16 @@
+ int iwl_mvm_add_snif_sta(struct iwl_mvm *mvm, struct ieee80211_vif *vif)
+ {
+ 	struct iwl_mvm_vif *mvmvif = iwl_mvm_vif_from_mac80211(vif);
++	u8 *addr = NULL;
+ 
+ 	lockdep_assert_held(&mvm->mutex);
+ 
++	if (iwlmvm_mod_params.active_monitor &&
++	    mvm->trans->mac_cfg->device_family >= IWL_DEVICE_FAMILY_22000)
++		addr = vif->addr;
++
+ 	return iwl_mvm_add_int_sta_with_queue(mvm, mvmvif->id, mvmvif->color,
+-					      NULL, &mvm->snif_sta,
++					      addr, &mvm->snif_sta,
+ 					      &mvm->snif_queue,
+ 					      IWL_MVM_TX_FIFO_BE);
+ }
+--- a/drivers/net/wireless/intel/iwlwifi/mvm/mld-sta.c
++++ b/drivers/net/wireless/intel/iwlwifi/mvm/mld-sta.c
+@@ -263,12 +263,17 @@
+ 	struct iwl_mvm_vif *mvmvif = iwl_mvm_vif_from_mac80211(vif);
+ 	struct iwl_mvm_vif_link_info *mvm_link =
+ 		mvmvif->link[link_conf->link_id];
++	const u8 *addr = NULL;
+ 
+ 	lockdep_assert_held(&mvm->mutex);
+ 
++	if (iwlmvm_mod_params.active_monitor &&
++	    mvm->trans->mac_cfg->device_family >= IWL_DEVICE_FAMILY_22000)
++		addr = vif->addr;
++
+ 	return iwl_mvm_mld_add_int_sta(mvm, &mvm->snif_sta, &mvm->snif_queue,
+ 				       vif->type, STATION_TYPE_BCAST_MGMT,
+-				       mvm_link->fw_link_id, NULL,
++				       mvm_link->fw_link_id, addr,
+ 				       IWL_MAX_TID_COUNT, NULL);
+ }
+ 

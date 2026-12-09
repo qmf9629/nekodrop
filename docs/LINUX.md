@@ -4,6 +4,8 @@
 
 这是可构建、可运行的原生 Linux 开发版本，**尚未达到完整功能对等**；已通过的实机组合逐项记录在 [Linux 实机验收](LINUX-HARDWARE-TESTS.md)。Windows 驱动、Wintun、WPF 均不在 Linux 执行路径上。桌面使用 Qt，协议后台使用 .NET 8，蓝牙使用 BlueZ，AWDL 使用 Linux 内核网卡驱动、nl80211、libpcap 和修补后的 OWL。
 
+Intel AX201/iwlmvm 的 active-monitor 实验、构建记录与安装/回滚脚本见 [Linux Intel active-monitor 实验](LINUX-IWLMVM-ACTIVE-MONITOR.md)。实验模块只覆盖 CachyOS 7.3.8 的独立 updates 目录；ACK 和 iPhone 收发仍待实机验证。
+
 ## 已接入的功能与验证边界
 
 | 部分 | Linux 实现 | 验证范围 |
