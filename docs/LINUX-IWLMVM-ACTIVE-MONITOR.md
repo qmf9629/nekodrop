@@ -13,7 +13,7 @@
 - 重启后当前内核：7.3.8-1-cachyos；本机原版 iwlmvm.ko 仍在 kernel/ 目录并已正常加载。
 - CachyOS 7.3.8-1 官方源码包的 BLAKE2 校验值与发布元数据一致：2c4431a2b5033832bb934845977ee8a6355228b41527fd70e0c3dc51453344c639710f28718e503a880b2273d8c82af5976ff20b8aabb3c1a372e3f37de89864；补丁可直接应用。
 - 使用当前内核配套的 CachyOS headers 和 Clang/LLVM 23.1.5，通过 Kbuild 完整编译并链接 iwlwifi、iwlmvm、iwldvm、iwlmld；模块链接成功，未替换当前运行模块。
-- 实验模块的 `modinfo` 已核实名称为 `iwlmvm`、版本标记为 `nekodrop-active-monitor-7.3.8-1`、vermagic 为 `7.3.8-1-cachyos`，并包含默认启用的 `active_monitor` 参数。压缩工件位于 `../artifacts/nekodrop/iwlmvm-7.3.8-1-cachyos.ko.zst`，SHA-256：`f32636c6b87b89f01d61a710894921402a48681164df2e331615744f8c803d28`。旧工件另存为 `iwlmvm-7.3.8-1-cachyos.previous.ko.zst`。
+- 实验模块的 `modinfo` 已核实名称为 `iwlmvm`、版本标记为 `nekodrop-active-monitor-7.3.8-1`、vermagic 为 `7.3.8-1-cachyos`，并包含默认启用的 `active_monitor` 参数。压缩工件位于工作区旁的 `../../artifacts/nekodrop/iwlmvm-7.3.8-1-cachyos.ko.zst`，SHA-256：`f32636c6b87b89f01d61a710894921402a48681164df2e331615744f8c803d28`。旧工件另存为 `iwlmvm-7.3.8-1-cachyos.previous.ko.zst`。
 - 安装脚本的语法、帮助和状态检查均通过。当前会话的 `NoNewPrivs` 限制阻止 sudo 提权，因此实验覆盖尚未安装或加载；系统仍使用发行版原版模块。Secure Boot 关闭，AWDL 服务停止，普通 Wi-Fi 已恢复。
 - 没有进行 ACK、iPhone 发现或 AirDrop 收发实测。该模块未签名，若之后启用 Secure Boot，需要用本机信任的密钥签名。
 
