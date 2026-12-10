@@ -13,7 +13,7 @@ Intel AX201/iwlmvm 的 active-monitor 实验、构建记录与安装/回滚脚�
 | 桌面 | 原生 Qt 收发窗口、列表/雷达/网格、Finder 风格布局、多选拖放、可搜索历史、照片预览/HEIC 副本、原生剪贴板、传输速度、托盘、语言、主题包、自启动、门户全局快捷键、浮动投递窗口、默认设备 | 真实后台启动渲染、42 台测试设备的选择/投递、历史限额/路径检查、真实 HEIC 解码/转码、Notes 解析、图片/文件剪贴板、私有门户 D-Bus、GIO 启动；实际快捷键授权仍需验证 |
 | 规则中继 | 复用上游规则格式及设备匹配，在 AirDrop/MTA/LocalSend 之间转发已确认接收的文件 | 真实 LocalSend 接收及 HTTP 转发，目标拒收、离线、规则关闭、同名来源不匹配；跨手机协议仍需实机验证 |
 | AirDrop | 固定引擎、Linux IPv6、XDG 身份、BlueZ Apple 广播、身份导入、原生 Apple ID 登录/验证码/刷新/联系人同步 | IPv6/TLS 回环、原生密码学、ADI ELF 加载、取消清理、凭据加密；尚未输入账户凭据或验证 Apple 实机 |
-| AWDL | 固定 OWL 版本，上游接收安全修复；独立 systemd 无线服务 | Linux 编译和 OWL 的 52 项测试；本机 iwlwifi 实测拒绝 active monitor，启动失败后 Wi-Fi 已恢复，AirDrop 无线链路仍阻塞 |
+| AWDL | 固定 OWL 版本，上游接收安全修复；独立 systemd 无线服务 | Linux 编译和 OWL 的 52 项测试；AX201 实验模块已加载，修复 monitor 创建时的 ACTIVE/TXQ 顺序，待实机复测；失败后 Wi-Fi 已恢复，AirDrop 尚未通过 |
 | LocalSend v2 | 直接编译上游 C# 协议文件；Linux 设备标识、私钥权限、原子文件发布 | 真实 HTTPS 接收、HTTP 发送、文件内容校验，以及上游取消/异常测试 |
 | MTA v2 | 直接编译上游 C# 协议，蓝牙通过 D-Bus/Bleak 转接到 BlueZ；保留 HTTPS/WSS、密钥协商、ZIP 流式收发 | 收包/取消/并发发布、真实 TLS 重试和 BlueZ 广告测试；模拟 BLE 手机完成 ECDH、WSS 协商及真实 HTTPS ZIP 下载并逐字节核对；Find X8s / ColorOS 17 的 OPPO 互传已实测双向发现和文件收发 |
 | 小米互传 | 直接复用 QR 接收、Lyra、KCP、mDNS、同账号认证；Qt 登录二维码入口 | 上游协议、身份、密码学、二维码、下载和 MD5 自检；未验证手机 |
@@ -23,6 +23,8 @@ Intel AX201/iwlmvm 的 active-monitor 实验、构建记录与安装/回滚脚�
 当前开发机是 CachyOS x86_64、`iwlwifi`。**Windows 支持列表不能用于推断 Linux 网卡支持**：Linux 必须由当前内核驱动支持监听和注入。上游 Windows 用户态固件的双 MAC 并发能力还没有移植，因此此版本不承诺“Wi-Fi 上网与 AWDL 同时工作”。
 
 2026-12-08 本机实测中，iwlwifi 拒绝 OWL 请求的 active monitor：`Operation not supported`。普通 monitor 能力不足以替代它；active monitor 让驱动确认发给该接口的单播包。`--doctor` 分别报告 `monitor` 与 `active_monitor`，服务在断开 Wi-Fi 前检查能力；已知不支持时提前退出，不再切网后尝试。能力未知时仍由实际驱动操作决定。当前 AirDrop 后端需要支持该能力的网卡/驱动，或后续另行实现并实测其他无线后端。
+
+2026-12-10 本机已加载 AX201 实验模块并声明 active monitor，但 OWL 仍在接口模式设置阶段失败。已定位当前 mac80211 禁止在被动 monitor 创建后补分配 ACTIVE 所需的 TXQ；服务现直接创建带 `flags active` 的接口，并在 awdl0/IPv6 就绪后才通知 systemd 启动成功。该修复的软件回归通过，实机复测和单播 ACK 仍待验证；详见 [Intel 实验记录](LINUX-IWLMVM-ACTIVE-MONITOR.md#monitor-接口创建修复2026-12-10)。
 
 ## 构建
 
@@ -148,6 +150,8 @@ journalctl -u nekodrop-awdl@wlan0 -f
 ```
 
 可选频道为 6、44、149，仍受国家/地区无线监管和驱动支持约束。服务创建自己拥有的 `ndmon0` 监听接口，OWL 创建 `awdl0` TAP 接口和 IPv6 链路。**on-demand 会暂停这块网卡的 Wi-Fi**，因此首次调试适合使用有线网络。
+
+`systemctl start` 会等到 OWL 存活且 awdl0 拥有可用的链路本地 IPv6 地址才报告启动成功；初始化期间显示 activating。`--doctor` 的 `awdl_link_ready` 反映接口和 IPv6 就绪情况，不替代真实 Apple 设备发现与收发验证。启动失败时查看 `journalctl -u nekodrop-awdl@<interface> -b --no-pager` 中的原始内核错误。
 
 停止并恢复：
 

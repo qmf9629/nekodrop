@@ -40,10 +40,10 @@ nekodrop --doctor
 | Quick Share 蓝牙/LAN | 未测 | 不适用 | 发现、握手、实际文件 |
 | 临时 Wi-Fi 与恢复 | 未测 | 不适用 | 启停前后的网络 |
 | 原生 Apple ID/身份刷新 | 不适用 | 未测 | 阶段与脱敏结果 |
-| AirDrop 发现/发送/接收 | 不适用 | 双方未发现；当前网卡驱动阻塞 | 2026-12-08 已安装并实际启动无线服务；iwlwifi 拒绝 active monitor，OWL 退出，awdl0 未建立；iw phy 能力表未声明 active monitor |
+| AirDrop 发现/发送/接收 | 不适用 | 双方未发现；实验模块及 monitor 创建修复待复测 | 2026-12-10 AX201 已加载实验模块且声明 active monitor；旧服务创建被动 monitor 后再设置 ACTIVE，OWL 返回 Operation not supported；已修复 ACTIVE/TXQ 创建顺序，尚未作实机成功声明 |
 | 联系人模式 | 不适用 | 未测 | 已验证联系人与非联系人各一次 |
 | 拒收/取消/同名文件 | 未测 | 未测 | 文件保留与终止状态 |
-| AWDL 启停/失败恢复 | 不适用 | 启动失败后 Wi-Fi 已恢复；正常 AWDL 启停未测 | 2026-12-08 systemd 实测：monitor 模式设置失败，ExecStopPost 恢复成功；NetworkManager 回到 managed/connected，无遗留状态 |
+| AWDL 启停/失败恢复 | 不适用 | 启动失败后 Wi-Fi 已恢复；正常 AWDL 启停未测 | 2026-12-10 systemd 实测：monitor 模式设置失败，Wi-Fi 恢复到原连接，未遗留 ndmon0/awdl0；新服务改为 awdl0/IPv6 就绪后报告 READY，待安装实测 |
 | 休眠、长时间运行 | 未测 | 未测 | 时长、恢复后实际收发 |
 
 发生问题时记录“操作 → 预期 → 实际”、使用的协议和脱敏日志。只有通过该设备/系统组合的结果才加入兼容矩阵；其他厂商、型号和系统版本单独验收。

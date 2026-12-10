@@ -509,6 +509,7 @@ class RadioRecovery(unittest.TestCase):
                     patch.object(radio, "run", return_value=subprocess.CompletedProcess([], 0, "", "")), \
                     patch.object(radio, "write_state"), patch.object(radio.signal, "signal"), \
                     patch.object(radio.subprocess, "Popen") as start, \
+                    patch.object(radio, "notify_systemd") as notify, \
                     patch.object(radio, "restore", side_effect=RuntimeError("recovery fixture failed")), \
                     patch.object(radio.threading, "Event") as event, redirect_stderr(errors):
                 event.return_value.wait.return_value = False
@@ -516,7 +517,116 @@ class RadioRecovery(unittest.TestCase):
                 start.return_value.returncode = 7
                 with self.assertRaisesRegex(RuntimeError, "OWL exited with code 7"):
                     radio.serve(args)
+                self.assertFalse(any("READY=1" in call.args[0] for call in notify.call_args_list))
             self.assertIn("Wi-Fi recovery pending: recovery fixture failed", errors.getvalue())
+
+    def test_active_monitor_txqs_are_requested_at_creation_and_readiness_waits_for_ipv6(self):
+        radio = self.module()
+        with tempfile.TemporaryDirectory() as work:
+            owl = Path(work) / "owl"
+            owl.write_text("fixture")
+            owl.chmod(0o700)
+            args = SimpleNamespace(interface="wlan-test", mode="dedicated", channel=149, owl=str(owl))
+            active_txqs = False
+            notifications = []
+
+            def command(*args, **kwargs):
+                nonlocal active_txqs
+                if args[:5] == ("iw", "phy", "phy-test", "interface", "add"):
+                    active_txqs = args[-2:] == ("flags", "active")
+                return subprocess.CompletedProcess(args, 0, "", "")
+
+            with patch.object(radio, "phy_for", return_value="phy-test"), \
+                    patch.object(radio, "monitor_capabilities", return_value={"active_monitor": True}), \
+                    patch.object(Path, "exists", return_value=False), \
+                    patch.object(radio, "run", side_effect=command), \
+                    patch.object(radio, "write_state"), patch.object(radio.signal, "signal"), \
+                    patch.object(radio.subprocess, "Popen") as start, \
+                    patch.object(radio, "restore") as restore, \
+                    patch.object(radio.time, "monotonic", return_value=0), \
+                    patch.object(radio, "notify_systemd", side_effect=notifications.append), \
+                    patch.object(radio.threading, "Event") as event:
+                # Model mac80211/OWL: changing a passive monitor to ACTIVE
+                # cannot allocate the missing TXQs and the child would exit.
+                start.return_value.poll.side_effect = lambda: None if active_txqs else 1
+                start.return_value.returncode = 1
+                event.return_value.wait.side_effect = [False, False, False, True]
+
+                def link_ready():
+                    if event.return_value.wait.call_count < 3:
+                        self.assertFalse(any("READY=1" in item for item in notifications))
+                        return False
+                    return True
+
+                with patch.object(radio, "awdl_link_ready", side_effect=link_ready):
+                    radio.serve(args)
+                self.assertTrue(active_txqs)
+                self.assertEqual(sum("READY=1" in item for item in notifications), 1)
+                start.return_value.terminate.assert_called_once()
+                restore.assert_called_once()
+
+    def test_missing_awdl_ipv6_times_out_and_restores_wifi_without_announcing_ready(self):
+        radio = self.module()
+        with tempfile.TemporaryDirectory() as work:
+            owl = Path(work) / "owl"
+            owl.write_text("fixture")
+            owl.chmod(0o700)
+            args = SimpleNamespace(interface="wlan-test", mode="dedicated", channel=149, owl=str(owl))
+            with patch.object(radio, "phy_for", return_value="phy-test"), \
+                    patch.object(radio, "monitor_capabilities", return_value={"active_monitor": True}), \
+                    patch.object(Path, "exists", return_value=False), \
+                    patch.object(radio, "run", return_value=subprocess.CompletedProcess([], 0, "", "")), \
+                    patch.object(radio, "write_state"), patch.object(radio.signal, "signal"), \
+                    patch.object(radio.subprocess, "Popen") as start, \
+                    patch.object(radio, "restore") as restore, \
+                    patch.object(radio, "notify_systemd") as notify, \
+                    patch.object(radio, "awdl_link_ready", return_value=False), \
+                    patch.object(radio.time, "monotonic", side_effect=[0, 21]), \
+                    patch.object(radio.threading, "Event") as event:
+                start.return_value.poll.return_value = None
+                event.return_value.wait.return_value = False
+                with self.assertRaisesRegex(RuntimeError, "usable link-local IPv6"):
+                    radio.serve(args)
+                self.assertFalse(any("READY=1" in call.args[0] for call in notify.call_args_list))
+                start.return_value.terminate.assert_called_once()
+                restore.assert_called_once()
+
+    def test_awdl_readiness_requires_an_up_link_and_non_tentative_link_local_ipv6(self):
+        radio = self.module()
+        for up, scope, flags, name, expected in (
+                ("0x0", "20", "80", "awdl0", False),
+                ("0x1", "20", "c0", "awdl0", False),
+                ("0x1", "20", "88", "awdl0", False),
+                ("0x1", "00", "80", "awdl0", False),
+                ("0x1", "20", "80", "wlan0", False),
+                ("0x1", "20", "80", "awdl0", True)):
+            with self.subTest(up=up, scope=scope, flags=flags, name=name):
+                rows = f"fe800000000000000000000000000001 05 40 {scope} {flags} {name}\n"
+                with patch.object(Path, "read_text", side_effect=[up, rows]):
+                    self.assertIs(radio.awdl_link_ready(), expected)
+        with patch.object(Path, "read_text", side_effect=FileNotFoundError):
+            self.assertFalse(radio.awdl_link_ready())
+
+    def test_systemd_readiness_is_delivered_to_filesystem_and_abstract_sockets(self):
+        radio = self.module()
+        with tempfile.TemporaryDirectory() as work:
+            for abstract in (False, True):
+                path = str(Path(work) / "notify")
+                address = "\0" + path if abstract else path
+                env_address = "@" + path if abstract else path
+                with self.subTest(abstract=abstract), socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as receiver:
+                    receiver.bind(address)
+                    receiver.settimeout(1)
+                    with patch.dict(os.environ, NOTIFY_SOCKET=env_address):
+                        radio.notify_systemd("READY=1\nSTATUS=link ready")
+                    self.assertEqual(receiver.recv(1024), b"READY=1\nSTATUS=link ready")
+
+    def test_failed_radio_commands_preserve_the_kernel_error_in_the_journal(self):
+        radio = self.module()
+        failure = subprocess.CalledProcessError(95, ["iw"], output="", stderr="Operation not supported (-95)\n")
+        with patch.object(radio.subprocess, "run", side_effect=failure):
+            with self.assertRaisesRegex(RuntimeError, "Operation not supported \\(-95\\)"):
+                radio.run("iw", "phy", "phy-test", "interface", "add", "ndmon0")
 
     def test_doctor_requires_no_privileges_or_mutating_commands(self):
         result = subprocess.run([sys.executable, str(REPO / "linux/radio.py"), "--doctor"],

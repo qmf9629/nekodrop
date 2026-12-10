@@ -14,8 +14,28 @@
 - CachyOS 7.3.8-1 官方源码包的 BLAKE2 校验值与发布元数据一致：2c4431a2b5033832bb934845977ee8a6355228b41527fd70e0c3dc51453344c639710f28718e503a880b2273d8c82af5976ff20b8aabb3c1a372e3f37de89864；补丁可直接应用。
 - 使用当前内核配套的 CachyOS headers 和 Clang/LLVM 23.1.5，通过 Kbuild 完整编译并链接 iwlwifi、iwlmvm、iwldvm、iwlmld；模块链接成功，未替换当前运行模块。
 - 实验模块的 `modinfo` 已核实名称为 `iwlmvm`、版本标记为 `nekodrop-active-monitor-7.3.8-1`、vermagic 为 `7.3.8-1-cachyos`，并包含默认启用的 `active_monitor` 参数。压缩工件位于工作区旁的 `../../artifacts/nekodrop/iwlmvm-7.3.8-1-cachyos.ko.zst`，SHA-256：`f32636c6b87b89f01d61a710894921402a48681164df2e331615744f8c803d28`。旧工件另存为 `iwlmvm-7.3.8-1-cachyos.previous.ko.zst`。
-- 安装脚本的语法、帮助和状态检查均通过。当前会话的 `NoNewPrivs` 限制阻止 sudo 提权，因此实验覆盖尚未安装或加载；系统仍使用发行版原版模块。Secure Boot 关闭，AWDL 服务停止，普通 Wi-Fi 已恢复。
-- 没有进行 ACK、iPhone 发现或 AirDrop 收发实测。该模块未签名，若之后启用 Secure Boot，需要用本机信任的密钥签名。
+- 2026-12-10 用户重启后确认实验覆盖已安装和加载：当前内核为 `7.3.8-1-cachyos`，modprobe 选择 `updates/nekodrop/iwlmvm.ko.zst`，工件与覆盖副本的 SHA-256 一致，`active_monitor` 参数为 `Y`，`--doctor` 报告 active monitor 为 true。
+- 同日首次启动 OWL 仍在 `set_monitor_mode(ndmon0)` 返回 `Operation not supported`，未创建 awdl0；服务随后恢复了原 Wi-Fi。这是实际启动失败，不能把 capability 为 true 或启动后短暂的 systemd running 状态当成无线链路成功。
+- 尚未验证固件单播 ACK、iPhone 发现或 AirDrop 收发。该模块未签名，若之后启用 Secure Boot，需要用本机信任的密钥签名。
+
+## monitor 接口创建修复（2026-12-10）
+
+核对上述固定内核提交的 `net/mac80211/cfg.c:ieee80211_set_mon_options()` 与 `net/mac80211/iface.c:ieee80211_if_add()` 后，发现服务先创建被动 monitor、OWL 再设置 ACTIVE 的顺序不适用于当前 mac80211。内核只在创建 active monitor 时分配其 TXQ；已经创建的被动 monitor 没有 TXQ，再设置 ACTIVE 会被 `!sdata->vif.txq` 检查以 `-EOPNOTSUPP` 拒绝。这个软件限制与本次日志吻合，不需要为它再次修改或重装实验内核模块。
+
+服务现改为一次性创建 `iw phy phy0 interface add ndmon0 type monitor flags active`，随后 OWL 重新应用同一个 ACTIVE 标志。systemd 改用 `Type=notify`，只有 OWL 仍在运行、awdl0 已 UP 且有通过 DAD 的链路本地 IPv6 时才发送 READY；20 秒内未就绪则失败并恢复 Wi-Fi。只读诊断新增 `awdl_link_ready`，命令失败时日志保留 iw 返回的具体内核错误。以上软件回归通过，AX201 的这次修复仍待用户安装系统服务后实测。
+
+在已经加载实验模块的本机更新已构建服务并复测：
+
+~~~bash
+cd /home/qmf/agent_workspace/nekodrop
+sudo bash scripts/install-linux.sh --system-radio
+sudo systemctl restart nekodrop-awdl@wlan0
+systemctl status nekodrop-awdl@wlan0 --no-pager -l
+python3 linux/radio.py --doctor
+journalctl -u nekodrop-awdl@wlan0 -b --no-pager -n 60
+~~~
+
+`restart` 会等待无线链路就绪或报告失败，无需额外 sleep。预期成功条件是服务保持 active、存在 ndmon0 和 awdl0、`awdl_link_ready` 为 true。它们仍不代表 iPhone 发现和收发已经通过。停止并恢复 Wi-Fi 的命令仍是 `sudo systemctl stop nekodrop-awdl@wlan0`。代理的 `NoNewPrivs` 限制仍阻止代为执行系统安装和启停，需要用户在本机终端操作。
 
 ## 可行范围
 

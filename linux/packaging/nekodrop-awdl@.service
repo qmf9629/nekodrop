@@ -4,7 +4,9 @@ After=NetworkManager.service
 Wants=NetworkManager.service
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=60
 Environment=NEKODROP_MODE=dedicated
 Environment=NEKODROP_CHANNEL=149
 EnvironmentFile=-/etc/nekodrop/radio.conf

@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -24,8 +25,40 @@ MARKER = "nekodrop-awdl-monitor"
 
 
 def run(*args, check=True, timeout=30):
-    return subprocess.run(args, check=check, text=True, capture_output=True, timeout=timeout,
-                          env=dict(os.environ, LC_ALL="C"))
+    try:
+        return subprocess.run(args, check=check, text=True, capture_output=True, timeout=timeout,
+                              env=dict(os.environ, LC_ALL="C"))
+    except subprocess.CalledProcessError as error:
+        detail = error.stderr.strip() or error.stdout.strip() or f"exit status {error.returncode}"
+        raise RuntimeError(f"{' '.join(args)}: {detail}") from error
+
+
+def notify_systemd(message):
+    address = os.environ.get("NOTIFY_SOCKET")
+    if not address:
+        return
+    if address.startswith("@"):
+        address = "\0" + address[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
+            channel.sendto(message.encode(), address)
+    except OSError as error:
+        # A notification failure must never prevent Wi-Fi restoration.
+        print(f"nekodrop-awdl: systemd notification failed: {error}", file=sys.stderr, flush=True)
+
+
+def awdl_link_ready():
+    try:
+        if not int(Path("/sys/class/net/awdl0/flags").read_text().strip(), 16) & 1:  # IFF_UP
+            return False
+        for line in Path("/proc/net/if_inet6").read_text().splitlines():
+            address, index, prefix, scope, flags, name = line.split()
+            # Link-local scope; exclude tentative and failed DAD addresses.
+            if name == "awdl0" and int(scope, 16) == 0x20 and not int(flags, 16) & 0x48:
+                return True
+    except (OSError, ValueError):
+        pass
+    return False
 
 
 def interface(value):
@@ -133,6 +166,7 @@ def doctor():
     return {"platform": sys.platform, "uid": os.geteuid(), "wireless": cards,
             "tools": {name: shutil.which(name) for name in ("iw", "ip", "nmcli", "openssl", "systemctl")},
             "tun": Path("/dev/net/tun").exists(), "awdl0": Path("/sys/class/net/awdl0").exists(),
+            "awdl_link_ready": awdl_link_ready(),
             "awdl_service_installed": service_installed,
             "firewall": {"ufw_config_enabled": ufw_enabled, "mta_tcp": "38771:38779", "mta_udp": "38772:38780",
                          "note": "BLE requests bypass the IP firewall; MTA requires inbound TCP on the selected LAN. Check active rules as root."},
@@ -177,6 +211,7 @@ def serve(args):
         signal.signal(sig, lambda *_: stop.set())
     process = None
     try:
+        notify_systemd("STATUS=Preparing active monitor interface")
         if args.mode == "on-demand":
             # Record intent before the first mutation so ExecStopPost can recover after a crash.
             state["nm_changed"] = True
@@ -184,17 +219,30 @@ def serve(args):
             if connected:
                 run("nmcli", "--wait", "15", "device", "disconnect", parent)
             run("nmcli", "device", "set", parent, "managed", "no")
-        run("iw", "phy", phy, "interface", "add", MONITOR, "type", "monitor")
+        # mac80211 reserves monitor TXQs only at interface creation. Creating a
+        # passive interface first and letting OWL enable ACTIVE later fails
+        # with EOPNOTSUPP on drivers using TXQs, including iwlmvm.
+        run("iw", "phy", phy, "interface", "add", MONITOR, "type", "monitor", "flags", "active")
         run("ip", "link", "set", "dev", MONITOR, "alias", MARKER)
         print(f"Starting AWDL on {parent} ({args.mode}), channel {args.channel}", flush=True)
-        # OWL sets NL80211_MNTR_FLAG_ACTIVE itself: passive monitor mode does
-        # not acknowledge peer unicast frames and cannot carry reliable TCP.
+        # OWL reapplies the same ACTIVE flag before bringing the interface up.
         process = subprocess.Popen([str(owl), "-i", MONITOR, "-h", "awdl0", "-c", str(args.channel)])
+        deadline = time.monotonic() + 20
+        ready = False
+        notify_systemd("STATUS=Waiting for OWL and awdl0 IPv6")
         while not stop.wait(0.5):
             if process.poll() is not None:
                 raise RuntimeError(f"OWL exited with code {process.returncode}")
+            if not ready:
+                if awdl_link_ready():
+                    notify_systemd("READY=1\nSTATUS=OWL running; awdl0 IPv6 ready (peer discovery unverified)")
+                    print("AWDL link ready: awdl0 has a usable link-local IPv6 address; peer discovery remains unverified", flush=True)
+                    ready = True
+                elif time.monotonic() >= deadline:
+                    raise RuntimeError("OWL did not bring up awdl0 with usable link-local IPv6 within 20 seconds")
     finally:
         failing = sys.exc_info()[0] is not None
+        notify_systemd("STOPPING=1\nSTATUS=Stopping OWL and restoring wireless adapter")
         if process is not None and process.poll() is None:
             process.terminate()
             try:
