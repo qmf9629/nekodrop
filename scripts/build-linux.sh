@@ -54,6 +54,8 @@ if [[ "$nekodrop_radio" == yes ]]; then
 fi
 cp linux/launcher.sh dist/nekodrop/nekodrop
 cp linux/radio.py dist/nekodrop/radio.py
+cp linux/radio_control.py dist/nekodrop/radio_control.py
+cp linux/radio_probe.py dist/nekodrop/radio_probe.py
 cp linux/requirements.txt dist/nekodrop/requirements.txt
 cp -a linux/packaging dist/nekodrop/
 cp linux/user_install.py dist/nekodrop/install.py

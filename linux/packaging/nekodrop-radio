@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+exec /usr/bin/python3 /usr/lib/nekodrop/radio_control.py "$@"

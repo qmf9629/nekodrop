@@ -39,5 +39,5 @@ with tempfile.TemporaryDirectory(prefix='nekodrop-gui-test-') as work:
         raise SystemExit('Qt did not render its smoke-test window')
     print('PASS native Qt startup, backend IPC and rendering')
 PY
-bash -n scripts/build-linux.sh scripts/install-linux.sh linux/launcher.sh
+bash -n scripts/build-linux.sh scripts/install-linux.sh scripts/restore-linux-wifi.sh scripts/test-linux-awdl.sh linux/launcher.sh linux/packaging/nekodrop-radio
 printf '%s\n' 'Linux checks passed. Physical wireless transfers still require hardware validation.'

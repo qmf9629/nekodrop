@@ -20,13 +20,18 @@ case "${1:---user}" in
     if [[ "$EUID" != 0 ]]; then printf '%s\n' 'The radio service installation needs root.' >&2; exit 1; fi
     if [[ ! -x "$nekodrop_source/owl" ]]; then printf '%s\n' 'Rebuild without --skip-radio first.' >&2; exit 1; fi
     install -Dm755 "$nekodrop_source/owl" /usr/lib/nekodrop/owl
-    install -Dm755 "$nekodrop_source/radio.py" /usr/lib/nekodrop/radio.py
+    install -Dm755 "$nekodrop_repo/linux/radio.py" /usr/lib/nekodrop/radio.py
+    install -Dm755 "$nekodrop_repo/linux/radio_control.py" /usr/lib/nekodrop/radio_control.py
+    install -Dm644 "$nekodrop_repo/linux/radio_probe.py" /usr/lib/nekodrop/radio_probe.py
+    install -Dm755 "$nekodrop_repo/linux/packaging/nekodrop-radio" /usr/bin/nekodrop-radio
     install -Dm644 "$nekodrop_repo/linux/packaging/nekodrop-awdl@.service" /usr/lib/systemd/system/nekodrop-awdl@.service
     if [[ ! -f /etc/nekodrop/radio.conf ]]; then
       install -Dm600 "$nekodrop_repo/linux/packaging/radio.conf" /etc/nekodrop/radio.conf
     fi
     systemctl daemon-reload
-    printf '%s\n' 'Installed radio service. Configure /etc/nekodrop/radio.conf, then start nekodrop-awdl@<interface>.'
+    printf '%s\n' 'Installed radio service and nekodrop-radio. Existing radio.conf is preserved.' \
+      'Timed test (channel 6, 5 minutes): sudo nekodrop-radio test <interface>' \
+      'Restore Wi-Fi now: sudo nekodrop-radio restore <interface>'
     ;;
   --system-firewall)
     if [[ "$EUID" != 0 ]]; then printf '%s\n' 'The firewall profile installation needs root.' >&2; exit 1; fi

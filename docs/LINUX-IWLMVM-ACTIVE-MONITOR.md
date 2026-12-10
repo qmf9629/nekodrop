@@ -37,7 +37,23 @@ journalctl -u nekodrop-awdl@wlan0 -b --no-pager -n 60
 
 `restart` 会等待无线链路就绪或报告失败，无需额外 sleep。预期成功条件是服务保持 active、存在 ndmon0 和 awdl0、`awdl_link_ready` 为 true。它们仍不代表 iPhone 发现和收发已经通过。停止并恢复 Wi-Fi 的命令仍是 `sudo systemctl stop nekodrop-awdl@wlan0`。代理的 `NoNewPrivs` 限制仍阻止代为执行系统安装和启停，需要用户在本机终端操作。
 
-## 可行范围
+## 频道发射与限时恢复（2026-12-10）
+
+ACTIVE/TXQ 创建顺序修复后，本机 systemd 服务保持 active，ndmon0、awdl0 与链路本地 IPv6 均已建立。但 OWL 报告 `Cannot inject frames on channel 149 [5745 MHz]`；当前 AX201 的自管理监管状态将 44、149 标为 no IR，6 频道允许主动发射。防火墙配置文件中已包含 awdl0 上 IPv6 链路本地 TCP 8771:8779、18771:18779、28771:28779 与 UDP 5353 的入站规则；尚未以 root 核验内核实时防火墙规则。无线帧无法主动发出是当前明确阻塞点。
+
+服务现提前检查频道；已知 no IR 或 disabled 时不暂停 Wi-Fi。缺省频道改为 6，已有 radio.conf 保留。更新后用限时工具实测，无需再次重编译或更换内核模块：
+
+~~~bash
+cd /home/qmf/agent_workspace/nekodrop
+sudo bash scripts/install-linux.sh --system-radio
+sudo nekodrop-radio test wlan0 --channel 6 --seconds 300
+systemctl status nekodrop-awdl@wlan0 --no-pager -l
+python3 linux/radio.py --doctor
+~~~
+
+测试工具自动配置 on-demand/频道 6，启动前设置 5 分钟恢复定时器；关闭终端后定时器继续生效。立即恢复可执行 `sudo nekodrop-radio restore wlan0`。未更新系统工具时可运行 `sudo bash scripts/restore-linux-wifi.sh wlan0`。频道 6 连续运行 5 分钟后，iPhone 与电脑仍未互相发现；服务无 `Cannot inject` 提示且 Wi-Fi 自动恢复，但这不能证明无线帧被手机接收或 AWDL 同步成功。新增探测将采集 action/data、OWL RX/TX、awdl0 mDNS 和当前 UFW 规则，以确定下一步修复层次。
+
+## 后端可行范围
 
 这条路线复用 Linux iwlwifi 对 Intel 22000 家族及后续芯片的固件加载、DMA 和无线队列管理，比把 Windows 专用驱动整套移植到 Linux 更适合作为 Intel 首个原型。模块仍需在 AX201 上实测固件是否真的 ACK。接口创建成功或 iw 显示能力都不能替代实测。
 

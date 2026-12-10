@@ -22,6 +22,7 @@ import time
 STATE = Path("/run/nekodrop/radio-state.json")
 MONITOR = "ndmon0"
 MARKER = "nekodrop-awdl-monitor"
+AWDL_CHANNEL_FREQUENCIES = {6: 2437, 44: 5220, 149: 5745}
 
 
 def run(*args, check=True, timeout=30):
@@ -85,6 +86,33 @@ def monitor_capabilities(phy):
         return {"monitor": None, "active_monitor": None, "error": "iw capability query is unavailable"}
 
 
+def channel_capability(phy, channel):
+    frequency = AWDL_CHANNEL_FREQUENCIES[channel]
+    try:
+        result = run("iw", "phy", phy, "info", check=False, timeout=5)
+        if result.returncode:
+            return {"channel": channel, "frequency_mhz": frequency, "available": None,
+                    "reason": "Could not read wireless channel capabilities"}
+        match = re.search(rf"^\s*\*\s+{frequency}(?:\.0)? MHz \[{channel}\](.*)$",
+                          result.stdout, re.MULTILINE | re.IGNORECASE)
+        if not match:
+            return {"channel": channel, "frequency_mhz": frequency, "available": False,
+                    "reason": "channel is not advertised by this wireless device"}
+        flags = match.group(1).lower()
+        if "disabled" in flags:
+            reason = "channel is disabled by the wireless regulatory domain"
+        elif re.search(r"no[ _-]*ir", flags):
+            reason = "channel is marked no-IR; the driver cannot initiate AWDL frames on it"
+        else:
+            return {"channel": channel, "frequency_mhz": frequency, "available": True,
+                    "reason": "channel permits frame initiation"}
+        return {"channel": channel, "frequency_mhz": frequency, "available": False,
+                "reason": reason}
+    except (OSError, subprocess.SubprocessError, KeyError):
+        return {"channel": channel, "frequency_mhz": frequency, "available": None,
+                "reason": "wireless channel capability query is unavailable"}
+
+
 def wait_nm_available(parent):
     # NetworkManager applies managed=yes asynchronously. Immediately activating
     # the saved connection can otherwise race its UNAVAILABLE -> DISCONNECTED
@@ -145,6 +173,19 @@ def restore(state=None):
     STATE.unlink(missing_ok=True)
 
 
+def recovery_status():
+    # Path.exists() hides permission errors in recent Python releases. The
+    # service state is root-only; absence cannot be inferred by a desktop user.
+    try:
+        STATE.stat()
+        return {"recovery_pending": True}
+    except FileNotFoundError:
+        return {"recovery_pending": False}
+    except PermissionError:
+        return {"recovery_pending": None,
+                "recovery_note": "Radio state is root-only; run --doctor as root to check recovery"}
+
+
 def doctor():
     cards = []
     for entry in Path("/sys/class/net").iterdir():
@@ -153,7 +194,9 @@ def doctor():
             driver = device / "driver"
             cards.append({"interface": entry.name, "phy": (entry / "phy80211").resolve().name,
                           "driver": driver.resolve().name if driver.exists() else None,
-                          **monitor_capabilities((entry / "phy80211").resolve().name)})
+                          **monitor_capabilities((entry / "phy80211").resolve().name),
+                          "awdl_channels": {str(channel): channel_capability((entry / "phy80211").resolve().name, channel)
+                                           for channel in AWDL_CHANNEL_FREQUENCIES}})
     ufw_enabled = None
     try:
         ufw_enabled = any(line.strip().lower() == 'enabled=yes'
@@ -169,8 +212,10 @@ def doctor():
             "awdl_link_ready": awdl_link_ready(),
             "awdl_service_installed": service_installed,
             "firewall": {"ufw_config_enabled": ufw_enabled, "mta_tcp": "38771:38779", "mta_udp": "38772:38780",
-                         "note": "BLE requests bypass the IP firewall; MTA requires inbound TCP on the selected LAN. Check active rules as root."},
-            "recovery_pending": STATE.exists(),
+                         "airdrop_tcp": "8771:8779,18771:18779,28771:28779", "airdrop_udp": "5353",
+                         "airdrop_interface": "awdl0", "live_rules_checked": False,
+                         "note": "AirDrop needs inbound IPv6 link-local TCP and mDNS on awdl0. BLE bypasses the IP firewall; MTA uses the selected LAN. Check live firewall rules as root."},
+            **recovery_status(),
             "modes": ["dedicated", "on-demand"],
             "note": "On-demand pauses Wi-Fi until the service stops. Linux concurrent Wi-Fi/AWDL is not yet validated."}
 
@@ -187,6 +232,11 @@ def serve(args):
         # reliable unicast link needed by AirDrop. Check before disconnecting.
         raise RuntimeError(f"{parent} ({phy}) does not support active monitor (NL80211_FEATURE_ACTIVE_MONITOR); "
                            "AWDL requires a driver/adapter that acknowledges monitor-interface unicast frames")
+    channel = channel_capability(phy, args.channel)
+    if channel["available"] is False:
+        raise RuntimeError(f"{parent} ({phy}) cannot initiate AWDL frames on channel {args.channel} "
+                           f"({channel['frequency_mhz']} MHz): {channel['reason']}; choose a channel "
+                           "that iw phy info reports without no-IR or disabled flags")
     if (Path("/sys/class/net") / MONITOR).exists():
         raise RuntimeError(f"{MONITOR} already exists; refusing to take over an existing interface")
     if Path("/sys/class/net/awdl0").exists():
@@ -266,7 +316,7 @@ def main():
     parser.add_argument("--restore", action="store_true", help="Recover only state previously changed by this service")
     parser.add_argument("--interface", type=interface)
     parser.add_argument("--mode", choices=("dedicated", "on-demand"), default="dedicated")
-    parser.add_argument("--channel", type=int, choices=(6, 44, 149), default=149)
+    parser.add_argument("--channel", type=int, choices=(6, 44, 149), default=6)
     parser.add_argument("--owl", default=str(Path(__file__).resolve().parent / "owl"))
     args = parser.parse_args()
     if args.doctor:

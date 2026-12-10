@@ -13,7 +13,7 @@ Intel AX201/iwlmvm 的 active-monitor 实验、构建记录与安装/回滚脚�
 | 桌面 | 原生 Qt 收发窗口、列表/雷达/网格、Finder 风格布局、多选拖放、可搜索历史、照片预览/HEIC 副本、原生剪贴板、传输速度、托盘、语言、主题包、自启动、门户全局快捷键、浮动投递窗口、默认设备 | 真实后台启动渲染、42 台测试设备的选择/投递、历史限额/路径检查、真实 HEIC 解码/转码、Notes 解析、图片/文件剪贴板、私有门户 D-Bus、GIO 启动；实际快捷键授权仍需验证 |
 | 规则中继 | 复用上游规则格式及设备匹配，在 AirDrop/MTA/LocalSend 之间转发已确认接收的文件 | 真实 LocalSend 接收及 HTTP 转发，目标拒收、离线、规则关闭、同名来源不匹配；跨手机协议仍需实机验证 |
 | AirDrop | 固定引擎、Linux IPv6、XDG 身份、BlueZ Apple 广播、身份导入、原生 Apple ID 登录/验证码/刷新/联系人同步 | IPv6/TLS 回环、原生密码学、ADI ELF 加载、取消清理、凭据加密；尚未输入账户凭据或验证 Apple 实机 |
-| AWDL | 固定 OWL 版本，上游接收安全修复；独立 systemd 无线服务 | Linux 编译和 OWL 的 52 项测试；AX201 实验模块已加载，修复 monitor 创建时的 ACTIVE/TXQ 顺序，待实机复测；失败后 Wi-Fi 已恢复，AirDrop 尚未通过 |
+| AWDL | 固定 OWL 版本，上游接收安全修复；独立 systemd 无线服务、限时实测和 Wi-Fi 恢复命令 | Linux 编译和 OWL 的 52 项测试；AX201 active monitor、awdl0/IPv6 已就绪；频道 6 的 5 分钟测试仍未发现 iPhone，正在补无线帧和 mDNS 计数诊断 |
 | LocalSend v2 | 直接编译上游 C# 协议文件；Linux 设备标识、私钥权限、原子文件发布 | 真实 HTTPS 接收、HTTP 发送、文件内容校验，以及上游取消/异常测试 |
 | MTA v2 | 直接编译上游 C# 协议，蓝牙通过 D-Bus/Bleak 转接到 BlueZ；保留 HTTPS/WSS、密钥协商、ZIP 流式收发 | 收包/取消/并发发布、真实 TLS 重试和 BlueZ 广告测试；模拟 BLE 手机完成 ECDH、WSS 协商及真实 HTTPS ZIP 下载并逐字节核对；Find X8s / ColorOS 17 的 OPPO 互传已实测双向发现和文件收发 |
 | 小米互传 | 直接复用 QR 接收、Lyra、KCP、mDNS、同账号认证；Qt 登录二维码入口 | 上游协议、身份、密码学、二维码、下载和 MD5 自检；未验证手机 |
@@ -25,6 +25,10 @@ Intel AX201/iwlmvm 的 active-monitor 实验、构建记录与安装/回滚脚�
 2026-12-08 本机实测中，iwlwifi 拒绝 OWL 请求的 active monitor：`Operation not supported`。普通 monitor 能力不足以替代它；active monitor 让驱动确认发给该接口的单播包。`--doctor` 分别报告 `monitor` 与 `active_monitor`，服务在断开 Wi-Fi 前检查能力；已知不支持时提前退出，不再切网后尝试。能力未知时仍由实际驱动操作决定。当前 AirDrop 后端需要支持该能力的网卡/驱动，或后续另行实现并实测其他无线后端。
 
 2026-12-10 本机已加载 AX201 实验模块并声明 active monitor，但 OWL 仍在接口模式设置阶段失败。已定位当前 mac80211 禁止在被动 monitor 创建后补分配 ACTIVE 所需的 TXQ；服务现直接创建带 `flags active` 的接口，并在 awdl0/IPv6 就绪后才通知 systemd 启动成功。该修复的软件回归通过，实机复测和单播 ACK 仍待验证；详见 [Intel 实验记录](LINUX-IWLMVM-ACTIVE-MONITOR.md#monitor-接口创建修复2026-12-10)。
+
+同日后续实测中，服务已正常创建 ndmon0、awdl0 和 IPv6，但 OWL 日志提示 `Cannot inject frames on channel 149`；`iw phy` 报告 44 和 149 均为 `no IR`，6 频道允许主动发射。启动前现检查所选频道，在修改 Wi-Fi 前拒绝已知不可发射的频道；缺省使用 6。该检查不修改监管域或驱动限制。之后频道 6 连续运行 5 分钟，iPhone 与电脑仍未互相发现，Wi-Fi 按定时器恢复。
+
+排查发现，当前固定的 OWL 初始化会把 16 个 AWDL 时隙都设为启动频道；OWL 上游也记录了固定频道序列这一限制。它是现阶段优先验证的无线互通原因，但尚未确认是否为唯一根因。新加的限时探测会分别记录 monitor action/data 帧、awdl0 mDNS、OWL 收发统计及正在生效的相关 UFW 规则，再据计数判断应修无线调度、协议发现还是防火墙。
 
 ## 构建
 
@@ -139,7 +143,7 @@ sudo bash scripts/install-linux.sh --system-radio
 # dedicated：选择一块未连接 Wi-Fi 的网卡。
 # on-demand：临时断开这块网卡的 Wi-Fi，停止后恢复 NetworkManager 连接。
 NEKODROP_MODE=on-demand
-NEKODROP_CHANNEL=149
+NEKODROP_CHANNEL=6
 ```
 
 例如使用 `wlan0`：
@@ -150,6 +154,28 @@ journalctl -u nekodrop-awdl@wlan0 -f
 ```
 
 可选频道为 6、44、149，仍受国家/地区无线监管和驱动支持约束。服务创建自己拥有的 `ndmon0` 监听接口，OWL 创建 `awdl0` TAP 接口和 IPv6 链路。**on-demand 会暂停这块网卡的 Wi-Fi**，因此首次调试适合使用有线网络。
+
+`python3 linux/radio.py --doctor` 的 `awdl_channels` 逐频道报告能否主动发射；`disabled`、`no IR` 都会让服务在断网前退出。重装系统服务保留现有 `/etc/nekodrop/radio.conf`，因此旧配置中的 149 不会自动改为 6。上面的普通 `systemctl start` 不设运行时限。初次实机测试建议使用已安装的控制命令：
+
+~~~bash
+sudo nekodrop-radio test wlan0 --channel 6 --seconds 300
+~~~
+
+该命令检查能力、恢复上一轮连接，将无线配置设为 on-demand 和指定频道，然后**先设置 systemd 恢复定时器，再启动 AWDL**。默认 300 秒后停止 AWDL、归还 NetworkManager 并重新连接 Wi-Fi；实际完成还需等待网络重连。关闭终端不会取消定时器。可用时限 90–3600 秒；它会到时中断仍在进行的 AirDrop 传输。若定时器无法创建，则不启动 AWDL；恢复失败时保留状态，定时恢复服务会按 5 秒间隔重试，并受 systemd 启动速率限制约束。
+
+若手机与电脑仍互相看不到，可先在 iPhone 打开 AirDrop 接收页，再运行带计数的 5 分钟测试：
+
+~~~bash
+sudo bash scripts/install-linux.sh --system-radio
+sudo nekodrop-radio test wlan0 --channel 6 --seconds 300 --probe-seconds 60
+~~~
+
+探测只统计 `ndmon0` 上的 802.11 action/data 帧、`awdl0` 上的 mDNS UDP 5353 包、OWL 收发计数、IPv6 邻居数量和匹配的 UFW 规则；不会保存或打印数据包内容。运行前先在 iPhone 打开 AirDrop 接收页，并在电脑打开 NekoDrop、启用 AirDrop。定时器仍会在 300 秒后恢复 Wi-Fi；可随时另一个终端执行 `sudo nekodrop-radio restore wlan0`。
+
+~~~bash
+systemctl status nekodrop-wifi-restore-wlan0.timer --no-pager
+journalctl -u nekodrop-wifi-restore-wlan0.service -b --no-pager
+~~~
 
 `systemctl start` 会等到 OWL 存活且 awdl0 拥有可用的链路本地 IPv6 地址才报告启动成功；初始化期间显示 activating。`--doctor` 的 `awdl_link_ready` 反映接口和 IPv6 就绪情况，不替代真实 Apple 设备发现与收发验证。启动失败时查看 `journalctl -u nekodrop-awdl@<interface> -b --no-pager` 中的原始内核错误。
 
@@ -165,7 +191,26 @@ sudo systemctl stop nekodrop-awdl@wlan0
 sudo /usr/bin/python3 /usr/lib/nekodrop/radio.py --restore
 ```
 
+需要一步恢复时，使用：
+
+~~~bash
+sudo nekodrop-radio restore wlan0
+~~~
+
+它先停止对应 AWDL 服务，再使用原恢复记录归还网卡，优先连接保存的 Wi-Fi UUID；没有记录时让 NetworkManager 连接已保存的可用网络。已连接的网卡不会被重复重连。成功后取消该网卡的测试定时器；失败保留恢复记录和仍待执行的定时器。它只通过原无线服务删除带 NekoDrop 所有权标记的监听接口，不清理其他程序创建的接口。
+
+若还未更新系统工具，可从源码目录直接运行恢复入口：
+
+~~~bash
+sudo bash /home/qmf/agent_workspace/nekodrop/scripts/restore-linux-wifi.sh wlan0
+nmcli -f GENERAL.STATE,GENERAL.CONNECTION device show wlan0
+~~~
+
+对应的源码测试入口是 `sudo bash scripts/test-linux-awdl.sh wlan0 --channel 6 --seconds 300`，但需要先安装系统控制工具供定时器在后台调用。源码安装时无线 Python 文件直接取自当前工作树，避免更新服务时仍复制旧 dist 文件。
+
 开发代理被宿主设置了 `no_new_privs`，`sudo` 无法获得 root；系统安装和启动由用户在本机终端执行。本机已实测启动失败后的 Wi-Fi 恢复；没有对 Apple 设备作无线收发成功声明。NetworkManager 的 managed 状态恢复后，服务等待设备变为可用再激活保存的连接；OWL 失败与恢复失败分别记录，`ExecStopPost` 可重试保留的恢复状态。
+
+普通用户无法读取 root 专属恢复目录时，`--doctor` 的 `recovery_pending` 为 `null`；这表示未知，不能据此认定恢复记录不存在。需在本机执行 `sudo python3 linux/radio.py --doctor` 检查。诊断中的防火墙字段只报告配置和所需端口，实时规则仍需 root 检查。
 
 若 UFW 启用，在安装上述应用配置后，只向 AWDL 接口开放 IPv6 链路本地流量：
 

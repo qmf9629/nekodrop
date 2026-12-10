@@ -8,7 +8,7 @@ Type=notify
 NotifyAccess=main
 TimeoutStartSec=60
 Environment=NEKODROP_MODE=dedicated
-Environment=NEKODROP_CHANNEL=149
+Environment=NEKODROP_CHANNEL=6
 EnvironmentFile=-/etc/nekodrop/radio.conf
 ExecStart=/usr/bin/python3 /usr/lib/nekodrop/radio.py --interface %I --mode ${NEKODROP_MODE} --channel ${NEKODROP_CHANNEL}
 ExecStopPost=/usr/bin/python3 /usr/lib/nekodrop/radio.py --restore

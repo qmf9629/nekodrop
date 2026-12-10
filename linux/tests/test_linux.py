@@ -486,6 +486,33 @@ class RadioRecovery(unittest.TestCase):
                 if expected is not None:
                     self.assertTrue(capabilities["monitor"])
 
+    def test_channel_capability_distinguishes_injectable_no_ir_and_disabled(self):
+        radio = self.module()
+        info = ("Wiphy phy-test\n"
+                "\t\t\t* 2437.0 MHz [6] (22.0 dBm)\n"
+                "\t\t\t* 5220.0 MHz [44] (22.0 dBm) (no IR)\n"
+                "\t\t\t* 5745.0 MHz [149] (disabled)\n")
+        with patch.object(radio, "run", return_value=subprocess.CompletedProcess([], 0, info, "")):
+            self.assertTrue(radio.channel_capability("phy-test", 6)["available"])
+            self.assertFalse(radio.channel_capability("phy-test", 44)["available"])
+            self.assertIn("no-IR", radio.channel_capability("phy-test", 44)["reason"])
+            self.assertFalse(radio.channel_capability("phy-test", 149)["available"])
+            self.assertIn("disabled", radio.channel_capability("phy-test", 149)["reason"])
+
+    def test_no_ir_channel_is_rejected_before_wifi_mutation(self):
+        radio = self.module()
+        args = SimpleNamespace(interface="wlan-test", mode="on-demand", channel=149, owl="not-used")
+        with patch.object(radio, "phy_for", return_value="phy-test"), \
+                patch.object(radio, "monitor_capabilities", return_value={"monitor": True, "active_monitor": True}), \
+                patch.object(radio, "channel_capability", return_value={"channel": 149, "frequency_mhz": 5745,
+                                                                            "available": False,
+                                                                            "reason": "channel is marked no-IR"}), \
+                patch.object(radio, "write_state") as state, patch.object(radio, "run") as commands:
+            with self.assertRaisesRegex(RuntimeError, "cannot initiate AWDL frames"):
+                radio.serve(args)
+        state.assert_not_called()
+        commands.assert_not_called()
+
     def test_reconnect_waits_for_networkmanager_to_make_the_device_available(self):
         radio = self.module()
         replies = [subprocess.CompletedProcess([], 0, state, "")
@@ -505,6 +532,7 @@ class RadioRecovery(unittest.TestCase):
             errors = io.StringIO()
             with patch.object(radio, "phy_for", return_value="phy-test"), \
                     patch.object(radio, "monitor_capabilities", return_value={"active_monitor": True}), \
+                    patch.object(radio, "channel_capability", return_value={"available": True}), \
                     patch.object(Path, "exists", return_value=False), \
                     patch.object(radio, "run", return_value=subprocess.CompletedProcess([], 0, "", "")), \
                     patch.object(radio, "write_state"), patch.object(radio.signal, "signal"), \
@@ -538,6 +566,7 @@ class RadioRecovery(unittest.TestCase):
 
             with patch.object(radio, "phy_for", return_value="phy-test"), \
                     patch.object(radio, "monitor_capabilities", return_value={"active_monitor": True}), \
+                    patch.object(radio, "channel_capability", return_value={"available": True}), \
                     patch.object(Path, "exists", return_value=False), \
                     patch.object(radio, "run", side_effect=command), \
                     patch.object(radio, "write_state"), patch.object(radio.signal, "signal"), \
@@ -574,6 +603,7 @@ class RadioRecovery(unittest.TestCase):
             args = SimpleNamespace(interface="wlan-test", mode="dedicated", channel=149, owl=str(owl))
             with patch.object(radio, "phy_for", return_value="phy-test"), \
                     patch.object(radio, "monitor_capabilities", return_value={"active_monitor": True}), \
+                    patch.object(radio, "channel_capability", return_value={"available": True}), \
                     patch.object(Path, "exists", return_value=False), \
                     patch.object(radio, "run", return_value=subprocess.CompletedProcess([], 0, "", "")), \
                     patch.object(radio, "write_state"), patch.object(radio.signal, "signal"), \

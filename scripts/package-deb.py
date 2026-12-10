@@ -119,6 +119,7 @@ def main():
         mime.parent.mkdir(parents=True); shutil.copy2(app / 'packaging/mime.xml', mime)
         (stage / 'usr/bin').mkdir(parents=True)
         (stage / 'usr/bin/nekodrop').symlink_to('../lib/nekodrop/nekodrop')
+        write(stage / 'usr/bin/nekodrop-radio', (app / 'packaging/nekodrop-radio').read_text(), 0o755)
         write(stage / 'usr/lib/systemd/system/nekodrop-awdl@.service', (app / 'packaging/nekodrop-awdl@.service').read_text())
         write(stage / 'etc/nekodrop/radio.conf', (app / 'packaging/radio.conf').read_text())
         write(stage / 'DEBIAN/conffiles', '/etc/nekodrop/radio.conf\n')
@@ -159,7 +160,10 @@ exit 0
         write(stage / 'DEBIAN/prerm', '''#!/bin/sh
 set -e
 case "$1" in remove|deconfigure|upgrade)
-  if command -v systemctl >/dev/null 2>&1; then systemctl stop 'nekodrop-awdl@*.service' >/dev/null 2>&1 || true; fi
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl stop 'nekodrop-wifi-restore-*.timer' 'nekodrop-wifi-restore-*.service' >/dev/null 2>&1 || true
+    systemctl stop 'nekodrop-awdl@*.service' >/dev/null 2>&1 || true
+  fi
 esac
 exit 0
 ''', 0o755)
