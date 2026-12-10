@@ -53,6 +53,22 @@ python3 linux/radio.py --doctor
 
 测试工具自动配置 on-demand/频道 6，启动前设置 5 分钟恢复定时器；关闭终端后定时器继续生效。立即恢复可执行 `sudo nekodrop-radio restore wlan0`。未更新系统工具时可运行 `sudo bash scripts/restore-linux-wifi.sh wlan0`。频道 6 连续运行 5 分钟后，iPhone 与电脑仍未互相发现；服务无 `Cannot inject` 提示且 Wi-Fi 自动恢复，但这不能证明无线帧被手机接收或 AWDL 同步成功。新增探测将采集 action/data、OWL RX/TX、awdl0 mDNS 和当前 UFW 规则，以确定下一步修复层次。
 
+## 频道调度复测（2026-12-11）
+
+用户完成频道 6 的 5 分钟测试后，计数为 ndmon0 RX 0、OWL RX action/data 0、AWDL 邻居 0。开发机恢复 Wi-Fi 后连接的 MI+_5G 位于 5745 MHz（频道 149）；原 Linux OWL 初始化把全部 16 个时隙固定在命令行指定的频道 6。因此频道不匹配是一个可验证的原因，但零接收也可能源自 AX201 active-monitor RX 路径，尚不能仅凭该诊断锁定根因。
+
+Linux 构建补丁现改用 OWL 自带的 149/6 时隙序列。对 no-IR 频道仍允许切换和监听，但明确禁止 AWDL action/data 发射；调频失败不再静默，并会在诊断输出中显示频道、时隙和发射许可。发射许可查询也会重置每次查询的状态。测试覆盖序列初始化和默认禁止发射。
+
+2026-12-11 全新 Linux 构建和 scripts/test-linux.sh 均通过：OWL 53 项、Linux Python 113 项、AirDrop 84 项、mDNS 17 项及其他协议/界面回归全部通过。用户需更新系统无线服务后，在 iPhone 的 AirDrop 页面开启接收并运行一次 60 秒探测：
+
+~~~bash
+cd /home/qmf/agent_workspace/nekodrop
+sudo bash scripts/install-linux.sh --system-radio
+sudo nekodrop-radio test wlan0 --channel 6 --seconds 120 --probe-seconds 60
+~~~
+
+探测会立即采集 60 秒计数；测试开始后请在 iPhone 打开 AirDrop 接收页并保持该页面。命令会安排 120 秒后恢复 Wi-Fi，探测结果包括频道切换、发射许可、ndmon0 收发和 OWL RX 计数。若频道 149/6 的调谐日志都成功但 RX 仍为 0，下一步应聚焦 active-monitor 接收能力，而不是继续调整 UFW；若 RX 开始增长，则再依据 OWL action/data、awdl0 mDNS 和邻居计数排查同步及发现。
+
 ## 后端可行范围
 
 这条路线复用 Linux iwlwifi 对 Intel 22000 家族及后续芯片的固件加载、DMA 和无线队列管理，比把 Windows 专用驱动整套移植到 Linux 更适合作为 Intel 首个原型。模块仍需在 AX201 上实测固件是否真的 ACK。接口创建成功或 iw 显示能力都不能替代实测。

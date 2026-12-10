@@ -12,6 +12,11 @@ import radio
 
 ETH_P_ALL = 0x0003
 PACKET_OUTGOING = 4
+OWL_DIAGNOSTIC_TOKENS = (
+    "STATISTICS", "TX action", "RX action", "Cannot inject frames",
+    "AWDL tuned to channel", "failed to tune AWDL channel",
+    "could not verify transmit permission",
+)
 
 
 def monitor_frame_kind(packet):
@@ -94,6 +99,11 @@ def ufw_ipv6_enabled():
     return None
 
 
+def owl_diagnostic_lines(output):
+    return [line.strip() for line in output.splitlines()
+            if any(token in line for token in OWL_DIAGNOSTIC_TOKENS)]
+
+
 def run_probe(parent, seconds):
     """Count frames only; do not save or print packet contents. Must run as root."""
     if os.geteuid() != 0:
@@ -139,8 +149,7 @@ def run_probe(parent, seconds):
     os.kill(owl_pid, signal.SIGUSR1)
     time.sleep(0.3)
     journal = radio.run("journalctl", "-u", service, "-b", "--no-pager", "-n", "100", check=False, timeout=10)
-    stat_lines = [line.strip() for line in journal.stdout.splitlines()
-                  if any(token in line for token in ("STATISTICS", "TX action", "RX action", "Cannot inject frames"))]
+    stat_lines = owl_diagnostic_lines(journal.stdout)
     listener = radio.run("ss", "-H", "-ulpn", check=False, timeout=5)
     mdns_listeners = [line.strip() for line in listener.stdout.splitlines() if ":5353" in line]
     neighbors = radio.run("ip", "-6", "neigh", "show", "dev", "awdl0", check=False, timeout=5)

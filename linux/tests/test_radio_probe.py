@@ -44,6 +44,15 @@ class RadioProbe(unittest.TestCase):
         udp = bytes((0x14, 0xe9, 0x00, 0x35, 0, 8, 0, 0))
         self.assertEqual(probe.ipv6_udp_ports(ethernet + ipv6 + udp), (5353, 53))
 
+    def test_reports_channel_tuning_and_regulatory_transmit_decisions(self):
+        probe = load_probe()
+        output = "\n".join((
+            "INFO AWDL tuned to channel 149 (slot 2); transmit disabled by regulatory policy",
+            "WARN failed to tune AWDL channel 6 (slot 8, error -22)",
+            "INFO unrelated service message",
+        ))
+        self.assertEqual(probe.owl_diagnostic_lines(output), output.splitlines()[:2])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,7 @@ Intel AX201/iwlmvm 的 active-monitor 实验、构建记录与安装/回滚脚�
 | 桌面 | 原生 Qt 收发窗口、列表/雷达/网格、Finder 风格布局、多选拖放、可搜索历史、照片预览/HEIC 副本、原生剪贴板、传输速度、托盘、语言、主题包、自启动、门户全局快捷键、浮动投递窗口、默认设备 | 真实后台启动渲染、42 台测试设备的选择/投递、历史限额/路径检查、真实 HEIC 解码/转码、Notes 解析、图片/文件剪贴板、私有门户 D-Bus、GIO 启动；实际快捷键授权仍需验证 |
 | 规则中继 | 复用上游规则格式及设备匹配，在 AirDrop/MTA/LocalSend 之间转发已确认接收的文件 | 真实 LocalSend 接收及 HTTP 转发，目标拒收、离线、规则关闭、同名来源不匹配；跨手机协议仍需实机验证 |
 | AirDrop | 固定引擎、Linux IPv6、XDG 身份、BlueZ Apple 广播、身份导入、原生 Apple ID 登录/验证码/刷新/联系人同步 | IPv6/TLS 回环、原生密码学、ADI ELF 加载、取消清理、凭据加密；尚未输入账户凭据或验证 Apple 实机 |
-| AWDL | 固定 OWL 版本，上游接收安全修复；独立 systemd 无线服务、限时实测和 Wi-Fi 恢复命令 | Linux 编译和 OWL 的 52 项测试；AX201 active monitor、awdl0/IPv6 已就绪；频道 6 的 5 分钟测试仍未发现 iPhone，正在补无线帧和 mDNS 计数诊断 |
+| AWDL | 固定 OWL 版本，上游接收安全修复；独立 systemd 无线服务、限时实测和 Wi-Fi 恢复命令 | Linux 完整构建与回归通过；OWL 53 项测试通过；AX201 active monitor、awdl0/IPv6 已就绪；新 149/6 调度等待 iPhone 实测 |
 | LocalSend v2 | 直接编译上游 C# 协议文件；Linux 设备标识、私钥权限、原子文件发布 | 真实 HTTPS 接收、HTTP 发送、文件内容校验，以及上游取消/异常测试 |
 | MTA v2 | 直接编译上游 C# 协议，蓝牙通过 D-Bus/Bleak 转接到 BlueZ；保留 HTTPS/WSS、密钥协商、ZIP 流式收发 | 收包/取消/并发发布、真实 TLS 重试和 BlueZ 广告测试；模拟 BLE 手机完成 ECDH、WSS 协商及真实 HTTPS ZIP 下载并逐字节核对；Find X8s / ColorOS 17 的 OPPO 互传已实测双向发现和文件收发 |
 | 小米互传 | 直接复用 QR 接收、Lyra、KCP、mDNS、同账号认证；Qt 登录二维码入口 | 上游协议、身份、密码学、二维码、下载和 MD5 自检；未验证手机 |
@@ -28,7 +28,9 @@ Intel AX201/iwlmvm 的 active-monitor 实验、构建记录与安装/回滚脚�
 
 同日后续实测中，服务已正常创建 ndmon0、awdl0 和 IPv6，但 OWL 日志提示 `Cannot inject frames on channel 149`；`iw phy` 报告 44 和 149 均为 `no IR`，6 频道允许主动发射。启动前现检查所选频道，在修改 Wi-Fi 前拒绝已知不可发射的频道；缺省使用 6。该检查不修改监管域或驱动限制。之后频道 6 连续运行 5 分钟，iPhone 与电脑仍未互相发现，Wi-Fi 按定时器恢复。
 
-排查发现，当前固定的 OWL 初始化会把 16 个 AWDL 时隙都设为启动频道；OWL 上游也记录了固定频道序列这一限制。它是现阶段优先验证的无线互通原因，但尚未确认是否为唯一根因。新加的限时探测会分别记录 monitor action/data 帧、awdl0 mDNS、OWL 收发统计及正在生效的相关 UFW 规则，再据计数判断应修无线调度、协议发现还是防火墙。
+2026-12-10 的 5 分钟探测记录了 `ndmon0` 入站帧为 0、OWL RX action/data 为 0；UFW 已有 awdl0 IPv6 链路本地规则。恢复 Wi-Fi 后，开发机连接的 `MI+_5G` 工作在 5745 MHz（频道 149），而当时 OWL 把 16 个时隙都固定在测试频道 6。这个频道不匹配是目前最直接的调查线索，但零入站也可能表示 active-monitor RX 路径没有工作。
+
+2026-12-11 更新了 Linux OWL 补丁：广播上游的 149/6 频道序列，在 no-IR 频道只监听、不发送，并记录每次调频结果；发射许可查询也会在每次查询前清空旧结果，避免把先前允许的频道错误复用。全新 Linux 构建、整套 Linux 回归和 OWL 53 项测试通过。防火墙仍不是当前首要原因，因为失败发生在 `ndmon0` 收到无线帧之前。仍需在手机开启 AirDrop 后复测；调度修复尚未宣称实机互通通过。
 
 ## 构建
 
