@@ -277,8 +277,10 @@ public sealed class LocalSendEngine : IShareProtocol
     void LoadCertificate()
     {
         if (_cert is not null) return;
-        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "nekodrop");
-        Directory.CreateDirectory(dir);
+        var dir = Path.Combine(AppDataPaths.LocalData, "nekodrop");
+        if (OperatingSystem.IsLinux())
+            Directory.CreateDirectory(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        else Directory.CreateDirectory(dir);
         var path = Path.Combine(dir, "localsend-identity.pfx");
         X509Certificate2? cert = null;
         if (File.Exists(path))
@@ -289,7 +291,14 @@ public sealed class LocalSendEngine : IShareProtocol
             using var rsa = RSA.Create(2048);
             var req = new CertificateRequest("CN=nekodrop LocalSend", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             using var made = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(10));
-            File.WriteAllBytes(path, made.Export(X509ContentType.Pfx));
+            var bytes = made.Export(X509ContentType.Pfx);
+            if (OperatingSystem.IsLinux())
+            {
+                using var output = new FileStream(path, new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite });
+                output.Write(bytes);
+            }
+            else File.WriteAllBytes(path, bytes);
             cert = new X509Certificate2(path, (string?)null, X509KeyStorageFlags.Exportable | X509KeyStorageFlags.UserKeySet);
         }
         _cert = cert;
@@ -304,7 +313,7 @@ public sealed class LocalSendEngine : IShareProtocol
         {
             ["alias"] = alias,
             ["version"] = ProtocolVersion,
-            ["deviceModel"] = "Windows",
+            ["deviceModel"] = OperatingSystem.IsLinux() ? "Linux" : "Windows",
             ["deviceType"] = "desktop",
             ["fingerprint"] = _fingerprint,
         };
@@ -771,7 +780,7 @@ public sealed class LocalSendEngine : IShareProtocol
             if (_session != s) throw new OperationCanceledException("receive session ended");
             var dst = UniqueFilePath(s.Folder, f.Name);
             if (temp is null) { using var empty = File.Open(dst, FileMode.CreateNew, FileAccess.Write, FileShare.None); }
-            else File.Move(temp, dst);
+            else FilePublication.MoveNew(temp, dst);
             f.SavedName = Path.GetFileName(dst);
             f.Finished = true;
         }

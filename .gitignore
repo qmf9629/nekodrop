@@ -9,3 +9,11 @@
 
 __pycache__/
 *.pyc
+
+# Linux development tools and generated distributions
+/.tools/
+/.venv/
+/linux/backend/bin/
+/linux/backend/obj/
+/dist/
+.pytest_cache/

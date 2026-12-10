@@ -26,7 +26,7 @@ internal static class XiaomiLyraAccountManager
     const string Sid = "miconnect";
 
     internal static string AccountDirectory => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        AppDataPaths.LocalData,
         "nekodrop", "xiaomi-account");
 
     internal static XiaomiLyraAccount? TryLoad()
@@ -303,9 +303,10 @@ internal static class XiaomiLyraAccountManager
         var temporary = path + ".tmp-" + Guid.NewGuid().ToString("N");
         try
         {
-            await using (var file = new FileStream(
-                temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-                16 * 1024, FileOptions.Asynchronous))
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write,
+                Share = FileShare.None, BufferSize = 16 * 1024, Options = FileOptions.Asynchronous };
+            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            await using (var file = new FileStream(temporary, options))
             {
                 await file.WriteAsync(bytes, cancellationToken);
                 await file.FlushAsync(cancellationToken);
@@ -323,8 +324,13 @@ internal static class XiaomiLyraAccountManager
 
     static void PreparePrivateDirectory(string directory)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            return;
+        }
         Directory.CreateDirectory(directory);
-        if (!OperatingSystem.IsWindows()) return;
         try
         {
             var user = WindowsIdentity.GetCurrent().User
@@ -346,7 +352,11 @@ internal static class XiaomiLyraAccountManager
 
     static void HardenFile(string path)
     {
-        if (!OperatingSystem.IsWindows()) return;
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            return;
+        }
         try
         {
             var user = WindowsIdentity.GetCurrent().User
@@ -702,7 +712,7 @@ internal static class XiaomiLyraLog
         try
         {
             var folder = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                AppDataPaths.LocalData,
                 "nekodrop");
             Directory.CreateDirectory(folder);
             File.AppendAllText(

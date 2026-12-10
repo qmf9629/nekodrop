@@ -1270,7 +1270,7 @@ patch_once(
 )
 patch_once(
     main_c,
-    'fixed AWDL address',
+    'getopt(argc, argv, "a:c:nrs:lj:HM:v")',
     '\twhile ((option = getopt(argc, argv, "c:nrs:lj:HM:v")) != -1) {\n',
     '\twhile ((option = getopt(argc, argv, "a:c:nrs:lj:HM:v")) != -1) {\n',
     'main.c getopt -a',
@@ -1295,4 +1295,132 @@ patch_once(
     '\t\t\t\t"usage: %s [-c 6|44|149] [-a mac] [-H] [-M mtu] [-n] [-r] "\n'
     '\t\t\t\t"[-s 1|2] [-l] [-j us] [-v] "\n',
     'main.c usage -a',
+)
+
+# 12. Linux AWDL listens on OWL's standard 149/6 sequence instead of repeating
+#     the startup channel in every slot. no-IR channels remain receive-only;
+#     channel-switch failures are surfaced and never treated as successful.
+owl_state_h = root / 'upstream' / 'owl' / 'src' / 'state.h'
+owl_state_c = root / 'upstream' / 'owl' / 'src' / 'state.c'
+owl_core_c = root / 'upstream' / 'owl' / 'daemon' / 'core.c'
+owl_netutils_c = root / 'upstream' / 'owl' / 'daemon' / 'netutils.c'
+
+patch_once(
+    owl_state_h,
+    'nekodrop_channel_tx_allowed',
+    '	int filter_rssi; /* whether or not to filter (default: true) */\n',
+    '	int filter_rssi; /* whether or not to filter (default: true) */\n'
+    '	bool tx_allowed; /* nekodrop_channel_tx_allowed: current channel permits initiating AWDL frames */\n',
+    'state.h per-channel transmit policy',
+)
+patch_once(
+    owl_state_c,
+    'nekodrop_channel_tx_allowed',
+    '	state->filter_rssi = 1;\n',
+    '	state->filter_rssi = 1;\n'
+    '	state->tx_allowed = false; /* nekodrop_channel_tx_allowed */\n',
+    'state.c safe initial transmit policy',
+)
+patch_once(
+    owl_state_c,
+    'nekodrop standard AWDL 149/6 channel sequence',
+    '	//awdl_chanseq_init(state->channel.sequence);\n'
+    '	awdl_chanseq_init_static(state->channel.sequence, &state->channel.master);\n',
+    '	/* nekodrop standard AWDL 149/6 channel sequence for peer discovery. */\n'
+    '	awdl_chanseq_init(state->channel.sequence);\n',
+    'state.c standard 149/6 AWDL sequence',
+)
+
+owl_test_wire_cpp = root / 'upstream' / 'owl' / 'tests' / 'test_wire.cpp'
+patch_once(
+    owl_test_wire_cpp,
+    'nekodrop_test_awdl_discovery_sequence',
+    'TEST(wire, write_read_bytes) {\n',
+    '/* nekodrop_test_awdl_discovery_sequence */\n'
+    'TEST(awdl_channel, linux_discovery_sequence_and_safe_tx_default) {\n'
+    '  struct awdl_state state = {};\n'
+    '  struct ether_addr addr = {{ 0x02, 0x00, 0x00, 0x00, 0x00, 0x01 }};\n'
+    '  awdl_init_state(&state, "test", &addr, CHAN_OPCLASS_6, 0);\n'
+    '  ASSERT_FALSE(state.tx_allowed);\n'
+    '  for (int slot = 0; slot < 8; slot++)\n'
+    '    EXPECT_EQ(awdl_chan_num(state.channel.sequence[slot], state.channel.enc), 149);\n'
+    '  for (int slot = 8; slot < AWDL_CHANSEQ_LENGTH; slot++)\n'
+    '    EXPECT_EQ(awdl_chan_num(state.channel.sequence[slot], state.channel.enc), 6);\n'
+    '}\n'
+    '\n'
+    'TEST(wire, write_read_bytes) {\n',
+    'test_wire.cpp AWDL sequence and no-IR startup policy',
+)
+
+patch_once(
+    owl_netutils_c,
+    'nekodrop reset per-query channel availability',
+    '	args.freq = freq;\n',
+    '	/* nekodrop reset per-query channel availability */\n'
+    '	args.is_available = false;\n'
+    '	args.ctx.last_band = -1;\n'
+    '	args.freq = freq;\n',
+    'netutils.c reset regulatory availability result',
+)
+
+patch_once(
+    owl_core_c,
+    'nekodrop suppress TX on channels that disallow initiation',
+    '	READ_BE16(buf, ETHER_ETHERTYPE_OFFSET, &ethertype);\n',
+    '	/* nekodrop suppress TX on channels that disallow initiation */\n'
+    '	if (!awdl_state->tx_allowed) {\n'
+    '		log_trace("skip AWDL data TX: current channel disallows initiation");\n'
+    '		return TX_FAIL;\n'
+    '	}\n'
+    '	READ_BE16(buf, ETHER_ETHERTYPE_OFFSET, &ethertype);\n',
+    'core.c suppress data TX on no-IR channel',
+)
+patch_once(
+    owl_core_c,
+    'nekodrop suppress action TX on channels that disallow initiation',
+    '	len = awdl_init_full_action_frame(buf, &state->awdl_state, &state->ieee80211_state, type);\n',
+    '	/* nekodrop suppress action TX on channels that disallow initiation */\n'
+    '	if (!state->awdl_state.tx_allowed) {\n'
+    '		log_trace("skip AWDL action TX: current channel disallows initiation");\n'
+    '		return;\n'
+    '	}\n'
+    '	len = awdl_init_full_action_frame(buf, &state->awdl_state, &state->ieee80211_state, type);\n',
+    'core.c suppress action TX on no-IR channel',
+)
+patch_once(
+    owl_core_c,
+    'nekodrop report channel tuning and honor failures',
+    '	if (chan_num_new && (chan_num_new != chan_num_old)) {\n'
+    '		log_debug("switch channel to %d (slot %d)", chan_num_new, slot);\n'
+    '		if (!state->io.wlan_is_file) {\n'
+    '			bool is_available;\n'
+    '			is_channel_available(state->io.wlan_ifindex, chan_num_new, &is_available);\n'
+    '			set_channel(state->io.wlan_ifindex, chan_num_new);\n'
+    '		}\n'
+    '		awdl_state->channel.current = chan_new;\n'
+    '	}\n',
+    '	/* nekodrop report channel tuning and honor failures */\n'
+    '	if (chan_num_new && (chan_num_new != chan_num_old)) {\n'
+    '		log_debug("switch channel to %d (slot %d)", chan_num_new, slot);\n'
+    '		if (state->io.wlan_is_file) {\n'
+    '			awdl_state->tx_allowed = true;\n'
+    '			awdl_state->channel.current = chan_new;\n'
+    '		} else {\n'
+    '			bool is_available = false;\n'
+    '			int availability_err = is_channel_available(state->io.wlan_ifindex, chan_num_new, &is_available);\n'
+    '			int channel_err = set_channel(state->io.wlan_ifindex, chan_num_new);\n'
+    '			if (channel_err < 0) {\n'
+    '				awdl_state->tx_allowed = false;\n'
+    '				log_warn("failed to tune AWDL channel %d (slot %d, error %d)", chan_num_new, slot, channel_err);\n'
+    '			} else {\n'
+    '				awdl_state->channel.current = chan_new;\n'
+    '				awdl_state->tx_allowed = availability_err == 0 && is_available;\n'
+    '				log_info("AWDL tuned to channel %d (slot %d); transmit %s", chan_num_new, slot,\n'
+    '				         awdl_state->tx_allowed ? "allowed" : "disabled by regulatory policy");\n'
+    '				if (availability_err < 0)\n'
+    '					log_warn("could not verify transmit permission on channel %d (error %d)", chan_num_new, availability_err);\n'
+    '			}\n'
+    '		}\n'
+    '	}\n',
+    'core.c log channel tune results and enforce regulatory TX policy',
 )

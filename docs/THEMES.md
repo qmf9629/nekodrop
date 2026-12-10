@@ -4,6 +4,18 @@ Every theme in nekodrop — **all 9 built-in themes** (`system`, `colourful`, `b
 
 ## Installing a theme
 
+The Linux Qt client also reads Theme Pack v2. Use **Settings → Import theme**,
+or drop a pack onto the main window background and confirm. Installed packs
+live in `$XDG_DATA_HOME/nekodrop/themes` (by default
+`~/.local/share/nekodrop/themes`). `nekodrop --validate-theme <file>` validates
+a package without starting the desktop.
+
+Linux renders colors, gradients, patterns, geometry, bundled fonts, artwork
+and supported static XAML setters. WPF templates, Windows/macOS window chrome
+and backdrop effects still need Qt equivalents; they are reported as
+compatibility limitations. XAML is parsed as data and is never executed.
+See [LINUX.md](LINUX.md) for the current port and validation status.
+
 1. **Drag and drop**:
    - Drag any `.nekotheme` file (single JSON or ZIP theme pack) into **Settings → General** — nekodrop validates, installs, and applies it immediately.
    - Or drag it onto the **main panel** or **Finder window** background — nekodrop prompts to confirm before installing. (Dropping onto a peer device still sends the file normally.)

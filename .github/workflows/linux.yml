@@ -1,0 +1,66 @@
+name: linux
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, linux-port]
+    paths: ['linux/**', 'app/client/**', 'installer/**', 'scripts/**', '.github/workflows/linux.yml']
+  pull_request:
+    paths: ['linux/**', 'app/client/**', 'installer/**', 'scripts/**', '.github/workflows/linux.yml']
+permissions:
+  contents: read
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install native build and Qt runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake python3-venv libev-dev libpcap-dev libnl-3-dev \
+            libnl-genl-3-dev libnl-route-3-dev openssl libegl1 libopengl0 libxcb-cursor0 libxkbcommon-x11-0 \
+            libglib2.0-bin desktop-file-utils ldc libssl-dev zlib1g-dev libsecret-1-0 bluez \
+            libgl1 libfreetype6 libfontconfig1 libgssapi-krb5-2 libwayland-client0 libwayland-cursor0 libwayland-egl1 \
+            libxcb-icccm4 libxcb-keysyms1 libxcb-render-util0 libxcb-xinerama0 libxcb-shape0 \
+            autoconf automake pkg-config libglib2.0-dev libslirp-dev libcap-dev libseccomp-dev bubblewrap nftables iproute2
+      - name: Select Rust for the pinned native Apple ID client
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+      - name: Build the native Linux distribution
+        run: bash scripts/build-linux.sh
+      - name: Permit user namespace integration tests on the disposable runner
+        run: |
+          # Ubuntu's unconfined-userns AppArmor restriction otherwise allows
+          # creation but strips capabilities during network namespace setup.
+          # This changes only the disposable CI VM, never the shipped app.
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Test protocols, actual loopback transfers, radio library and desktop startup
+        run: bash scripts/test-linux.sh
+      - name: Archive the development build
+        run: python3 scripts/package-linux.py
+      - name: Build and verify the Ubuntu system package as an unprivileged user
+        run: |
+          python3 scripts/package-deb.py
+          python3 scripts/test-deb.py dist/packages/*.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nekodrop-linux-${{ runner.arch }}
+          path: dist/packages/*
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-test-logs-${{ runner.arch }}
+          path: build/linux-test-logs/

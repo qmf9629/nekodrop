@@ -80,9 +80,14 @@ internal static class MtaReceiveSelfTest
             var motwFile = Path.Combine(dir.FullName, "motw-test.txt");
             await File.WriteAllTextAsync(motwFile, "hello");
             DownloadMarker.MarkPath(motwFile, dir.FullName);
-            var zoneText = await File.ReadAllTextAsync(motwFile + ":Zone.Identifier");
-            if (!zoneText.Contains("ZoneId=3", StringComparison.Ordinal))
-                throw new InvalidOperationException($"Zone.Identifier missing ZoneId=3: {zoneText}");
+            if (OperatingSystem.IsWindows())
+            {
+                var zoneText = await File.ReadAllTextAsync(motwFile + ":Zone.Identifier");
+                if (!zoneText.Contains("ZoneId=3", StringComparison.Ordinal))
+                    throw new InvalidOperationException($"Zone.Identifier missing ZoneId=3: {zoneText}");
+            }
+            else if (File.Exists(motwFile + ":Zone.Identifier"))
+                throw new InvalidOperationException("An NTFS download marker became a separate POSIX file");
             return 0;
         }
         catch (Exception e)

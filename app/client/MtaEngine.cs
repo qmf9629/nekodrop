@@ -16,10 +16,14 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+#if WINDOWS
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
 using Windows.Devices.Bluetooth.GenericAttributeProfile;
 using Windows.Storage.Streams;
+#else
+using NekoDrop.LinuxBluetooth;
+#endif
 
 namespace NekoDrop;
 
@@ -138,6 +142,14 @@ public sealed class MtaEngine : IShareProtocol
 
     void Say(string line) => Log?.Invoke("mta: " + line);
 
+    void Trace(string line)
+    {
+        Say(line);
+#if LINUX
+        MtaDiagnostics.Write(line);
+#endif
+    }
+
     void Emit(JsonObject obj) => Event?.Invoke(obj);
 
     public void Apply(Settings s)
@@ -158,6 +170,12 @@ public sealed class MtaEngine : IShareProtocol
             stopAdv = !wantAdv && wasAdv;
             startScan = wantScan && !wasScan;
             stopScan = !wantScan && wasScan;
+#if LINUX
+            // A laptop may start with Bluetooth blocked or resume after BlueZ
+            // has restarted. The Linux host reapplies settings periodically.
+            startAdv |= wantAdv && _g8881 is null && !_rxStarting;
+            startScan |= wantScan && _watcher is null;
+#endif
             clearPeers = !_enabled;
         }
         if (stopAdv) StopReceiver();
@@ -254,11 +272,13 @@ public sealed class MtaEngine : IShareProtocol
             try { await RunSendV2Async(id, peer, files, cts.Token); }
             catch (OperationCanceledException)
             {
+                Trace($"send {id} cancelled");
                 Emit(new JsonObject { ["event"] = "send", ["id"] = id, ["state"] = "failed", ["reason"] = "cancelled" });
             }
             catch (Exception e)
             {
                 Say($"send {id} failed: {e.GetType().Name}: {e.Message}");
+                Trace($"send {id} failed: {e.GetType().Name}");
                 Emit(new JsonObject { ["event"] = "send", ["id"] = id, ["state"] = "failed", ["reason"] = e.Message });
             }
             finally
@@ -593,6 +613,9 @@ public sealed class MtaEngine : IShareProtocol
             _rxStarting = true;
         }
         bool cancelledMidFlight = false;
+#if LINUX
+        GattServiceProvider? pending8881 = null, pending9999 = null;
+#endif
         try
         {
             var adapter = await BluetoothAdapter.GetDefaultAsync();
@@ -605,7 +628,13 @@ public sealed class MtaEngine : IShareProtocol
             RefreshRxKey(busy: false);
 
             var r8881 = await GattServiceProvider.CreateAsync(UuidAdv8881);
+#if LINUX
+            pending8881 = r8881.ServiceProvider;
+#endif
             var r9999 = await GattServiceProvider.CreateAsync(UuidSvc9999);
+#if LINUX
+            pending9999 = r9999.ServiceProvider;
+#endif
             if (r8881.Error != BluetoothError.Success || r9999.Error != BluetoothError.Success)
             {
                 Say($"GattServiceProvider failed: 8881={r8881.Error}, 9999={r9999.Error}");
@@ -659,6 +688,9 @@ public sealed class MtaEngine : IShareProtocol
                     _g8881 = g8881;
                     _g9999 = g9999;
                     _c9895 = c9895;
+#if LINUX
+                    pending8881 = pending9999 = null; // Owned by StopReceiver now.
+#endif
                 }
             }
             if (!stillWanted)
@@ -690,16 +722,31 @@ public sealed class MtaEngine : IShareProtocol
                 }
             };
             g9999.StartAdvertising(new GattServiceProviderAdvertisingParameters { IsConnectable = true, IsDiscoverable = false });
-            g8881.StartAdvertising(new GattServiceProviderAdvertisingParameters { IsConnectable = true, IsDiscoverable = true });
+            var receiveAdvertisement = new GattServiceProviderAdvertisingParameters
+            {
+                IsConnectable = true,
+                IsDiscoverable = true,
+#if LINUX
+                LocalName = _deviceName,
+#endif
+            };
+            g8881.StartAdvertising(receiveAdvertisement);
             await Task.Delay(300);
-            Say($"BLE v2 receiver advertising (8881={g8881.AdvertisementStatus}, 9999={g9999.AdvertisementStatus})");
+            Trace($"BLE v2 receiver advertising (8881={g8881.AdvertisementStatus}, 9999={g9999.AdvertisementStatus})");
         }
         catch (Exception e)
         {
             Say($"StartReceiver failed: {e.GetType().Name}: {e.Message}");
+#if LINUX
+            StopReceiver();
+#endif
         }
         finally
         {
+#if LINUX
+            try { pending8881?.StopAdvertising(); } catch (Exception) { }
+            try { pending9999?.StopAdvertising(); } catch (Exception) { }
+#endif
             bool retry;
             lock (_lock)
             {
@@ -757,6 +804,7 @@ public sealed class MtaEngine : IShareProtocol
             byte[] snap;
             lock (_lock) snap = _rxStateBytes;
             int off = (int)req.Offset;
+            if (off == 0) Trace("BLE receiver state read (9898)");
             if (off <= snap.Length) req.RespondWithValue(ToBuf(snap[off..]));
             else req.RespondWithProtocolError(GattProtocolError.InvalidOffset);
         }
@@ -781,7 +829,10 @@ public sealed class MtaEngine : IShareProtocol
         try
         {
             if (sender.SubscribedClients.Count > 0)
+            {
+                Trace("BLE receiver notifications subscribed (9895)");
                 await sender.NotifyValueAsync(ToBuf(Encoding.UTF8.GetBytes("ready")));
+            }
         }
         catch (Exception) { }
     }
@@ -795,6 +846,7 @@ public sealed class MtaEngine : IShareProtocol
             var req = await args.GetRequestAsync();
             if (req is null) return;
             text = Encoding.UTF8.GetString(FromBuf(req.Value));
+            Trace($"BLE receiver control write (9896, {req.Value.Length} bytes)");
             if (req.Option == GattWriteOption.WriteWithResponse) req.Respond();
         }
         catch (Exception) { deferral.Complete(); return; }
@@ -849,6 +901,7 @@ public sealed class MtaEngine : IShareProtocol
 
                 RefreshRxKey(busy: true);
                 Say($"rx handshake from {session.PeerName} ({session.Brand}, {session.Count} files)");
+                Trace($"rx {session.Id} BLE handshake received ({session.Count} files)");
                 IncomingHandshake?.Invoke();
                 await Notify9895Async(notifyChar, "6");
 
@@ -893,6 +946,7 @@ public sealed class MtaEngine : IShareProtocol
                 }
 
                 session.StartedDownload = true;
+                Trace($"rx {session.Id} LAN route {host}:{port}, local {localIp}");
                 _activeCancels[session.Id] = session.Cts;
 
                 UdpClient? udp = null;
@@ -945,9 +999,20 @@ public sealed class MtaEngine : IShareProtocol
         string? tmpZip = null;
         try
         {
-            using var ws = new ClientWebSocket();
-            ws.Options.RemoteCertificateValidationCallback = (_, _, _, _) => true;
-            await ConnectWsWithRetryAsync(ws, new Uri($"wss://{host}:{port}/websocket"), ct);
+            Trace($"rx {session.Id} connecting WSS to {host}:{port}");
+            ClientWebSocket connectedWs;
+            try
+            {
+                connectedWs = await ConnectWsWithRetryAsync(new Uri($"wss://{host}:{port}/websocket"), ct);
+                Trace($"rx {session.Id} WSS connected to {host}:{port}");
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                Say($"rx WSS connect failed to {host}:{port}: {e.GetType().Name}: {e.Message}");
+                Trace($"rx {session.Id} WSS connection failed: {e.GetType().Name}");
+                throw;
+            }
+            using var ws = connectedWs;
 
             async Task SendWs(string msg) =>
                 await ws.SendAsync(Encoding.UTF8.GetBytes(msg), WebSocketMessageType.Text, true, ct);
@@ -969,6 +1034,7 @@ public sealed class MtaEngine : IShareProtocol
             udp?.Dispose();
             udp = null;
             await SendWs($"ack:0:wlanBandwidth?{{\"speed\":\"{speed:F2}\"}}");
+            Trace($"rx {session.Id} WSS bandwidth ack sent");
 
             var buf = ArrayPool<byte>.Shared.Rent(65536);
             try
@@ -1008,6 +1074,7 @@ public sealed class MtaEngine : IShareProtocol
                         fileCount = r.TryGetProperty("fileCount", out var fcP) ? fcP.GetInt32() : session.Count;
                         mimeType = r.TryGetProperty("mimeType", out var mtP) ? mtP.GetString() ?? "*/*" : "*/*";
                         if (r.TryGetProperty("thumbnail", out var thP) && thP.GetString() is { Length: > 0 } tp) thumbPath = tp;
+                        Trace($"rx {session.Id} sendRequest files={fileCount}, bytes={totalSize}");
                         break;
                     }
                     else if (act == "status")
@@ -1032,6 +1099,7 @@ public sealed class MtaEngine : IShareProtocol
                     SslOptions = new SslClientAuthenticationOptions { RemoteCertificateValidationCallback = (_, _, _, _) => true },
                     ConnectCallback = FastConnectCallback,
                     AllowAutoRedirect = false,
+                    UseProxy = false,
                 };
                 using var http = new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
                 if (TryBuildThumbnailUri(host, port, thumbPath) is { } thumbUri)
@@ -1089,6 +1157,7 @@ public sealed class MtaEngine : IShareProtocol
                 Directory.CreateDirectory(saveDir);
 
                 var dlUrl = $"https://{host}:{port}/download?taskId={Uri.EscapeDataString(taskId)}";
+                Trace($"rx {session.Id} downloading from {host}:{port}");
                 using var resp = await http.GetAsync(dlUrl, HttpCompletionOption.ResponseHeadersRead, ct);
                 resp.EnsureSuccessStatusCode();
                 var expectedTotal = resp.Content.Headers.ContentLength ?? totalSize;
@@ -1170,6 +1239,7 @@ public sealed class MtaEngine : IShareProtocol
                     ["protocol"] = "mta2",
                 });
                 Say($"rx complete from {session.PeerName}: {savedNames.Count} file(s), {doneBytes} bytes");
+                Trace($"rx {session.Id} complete ({savedNames.Count} files, {doneBytes} bytes)");
             }
             finally { ArrayPool<byte>.Shared.Return(buf); }
         }
@@ -1181,6 +1251,7 @@ public sealed class MtaEngine : IShareProtocol
         catch (Exception e)
         {
             Say($"rx failed: {e.GetType().Name}: {e.Message}");
+            Trace($"rx {session.Id} failed: {e.GetType().Name}");
             await Notify9895Async(notifyChar, "cancel");
             Emit(new JsonObject { ["event"] = "lost", ["id"] = session.Id, ["reason"] = e.Message });
         }
@@ -1230,14 +1301,17 @@ public sealed class MtaEngine : IShareProtocol
         var taskId = Guid.NewGuid().ToString("N");
         string ourName;
         lock (_lock) ourName = _deviceName;
+        Trace($"send {sendId} LAN address {localIp}");
 
         using var bleDev = await BluetoothLEDevice.FromBluetoothAddressAsync(peer.Address)
             ?? throw new IOException(L.T("mta.err.bleConnect"));
+        Trace($"send {sendId} BLE connected");
         using var gattSession = await GattSession.FromDeviceIdAsync(bleDev.BluetoothDeviceId);
         gattSession.MaintainConnection = true;
 
         var svcsRes = await bleDev.GetGattServicesForUuidAsync(UuidSvc9999, BluetoothCacheMode.Uncached);
         var svc9999 = svcsRes.Services.FirstOrDefault() ?? throw new IOException(L.T("mta.err.gattMissing"));
+        Trace($"send {sendId} GATT 9999 found ({svcsRes.Services.Count} service(s))");
         var chRes = await svc9999.GetCharacteristicsAsync(BluetoothCacheMode.Uncached);
         var c9897 = chRes.Characteristics.FirstOrDefault(c => c.Uuid == UuidChr9897);
         var c9896 = chRes.Characteristics.FirstOrDefault(c => c.Uuid == UuidChr9896);
@@ -1262,6 +1336,7 @@ public sealed class MtaEngine : IShareProtocol
         // Start pure-BCL TLSv1.2/1.3 HTTPS + WSS server BEFORE writing 9896
         using var cert = CreateSelfSignedCert();
         using var server = BindLanListener(localIp, out int boundPort);
+        Trace($"send {sendId} LAN listener ready on {localIp}:{boundPort} (UDP {boundPort + 1})");
 
         var wsConnectedTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var doneTcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1279,11 +1354,13 @@ public sealed class MtaEngine : IShareProtocol
 
                 _ = Task.Run(async () =>
                 {
+                    string stage = "tls";
                     try
                     {
                         client.NoDelay = true;
                         client.SendBufferSize = 1 << 20;
                         using var c = client;
+                        Trace($"send {sendId} TCP connected from {((IPEndPoint?)c.Client.RemoteEndPoint)?.Address}");
                         await using var ssl = new SslStream(c.GetStream(), false);
                         await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                         {
@@ -1291,13 +1368,17 @@ public sealed class MtaEngine : IShareProtocol
                             ClientCertificateRequired = false,
                             EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
                         }, serverCts.Token);
+                        Trace($"send {sendId} TLS connected");
 
+                        stage = "http";
                         var req = await ReadHttpRequestAsync(ssl, serverCts.Token);
                         if (req is null) return;
                         var remoteIp = ((IPEndPoint?)c.Client.RemoteEndPoint)?.Address.MapToIPv4().ToString() ?? "";
+                        Trace($"send {sendId} HTTP {(req.Path == "/websocket" ? "websocket" : req.Path == "/download" ? "download" : "other")}");
 
                         if (req.Path == "/websocket" && req.Headers.TryGetValue("sec-websocket-key", out var wsKey))
                         {
+                            stage = "websocket";
                             wsConnectedTcs.TrySetResult(remoteIp);
                             await WriteWsUpgradeResponseAsync(ssl, wsKey, serverCts.Token);
                             using var ws = WebSocket.CreateFromStream(ssl, new WebSocketCreationOptions { IsServer = true });
@@ -1324,6 +1405,7 @@ public sealed class MtaEngine : IShareProtocol
                                 await ws.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, serverCts.Token);
 
                             await SendWs("action:0:wlanBandwidth?{}");
+                            Trace($"send {sendId} WSS ready for {remoteIp}");
 
                             bool sentVersion = false;
                             _ = Task.Run(async () =>
@@ -1351,6 +1433,7 @@ public sealed class MtaEngine : IShareProtocol
                                     }
                                     else if (kind == "ack" && act == "versionNegotiation")
                                     {
+                                        Trace($"send {sendId} WSS version negotiated");
                                         var reqJson = JsonSerializer.Serialize(new
                                         {
                                             id = taskId,
@@ -1365,6 +1448,10 @@ public sealed class MtaEngine : IShareProtocol
                                         });
                                         await SendWs($"action:2:sendRequest?{reqJson}");
                                     }
+                                    else if (kind == "ack" && act == "sendRequest")
+                                    {
+                                        Trace($"send {sendId} WSS sendRequest accepted");
+                                    }
                                     else if (kind == "action")
                                     {
                                         await SendWs(string.IsNullOrEmpty(body) ? $"ack:{idxStr}:{act}" : $"ack:{idxStr}:{act}?{body}");
@@ -1372,6 +1459,7 @@ public sealed class MtaEngine : IShareProtocol
                                         {
                                             using var sdoc = JsonDocument.Parse(body);
                                             var type = sdoc.RootElement.TryGetProperty("type", out var tp) ? tp.GetInt32() : 0;
+                                            Trace($"send {sendId} WSS status {type}");
                                             if (type == 1) { acked = true; if (downloaded) doneTcs.TrySetResult("sent"); }
                                             else if (type == 3) { doneTcs.TrySetResult("declined"); }
                                             else if (type == 2) { doneTcs.TrySetResult("failed"); }
@@ -1387,6 +1475,7 @@ public sealed class MtaEngine : IShareProtocol
                         }
                         else if (req.Path == "/download")
                         {
+                            stage = "download";
                             if (!req.Query.TryGetValue("taskId", out var qTask) || qTask != taskId)
                             {
                                 await WriteSimpleHttpAsync(ssl, "403 Forbidden", "text/plain", "Forbidden", serverCts.Token);
@@ -1415,6 +1504,7 @@ public sealed class MtaEngine : IShareProtocol
                             }, serverCts.Token);
                             await ssl.FlushAsync(serverCts.Token);
                             downloaded = true;
+                            Trace($"send {sendId} download completed");
                             if (acked) doneTcs.TrySetResult("sent");
                         }
                         else
@@ -1424,7 +1514,8 @@ public sealed class MtaEngine : IShareProtocol
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        Say($"send https conn: {ex.Message}");
+                        Say($"send {sendId} {stage} failed: {ex.GetType().Name}: {ex.Message}");
+                        Trace($"send {sendId} {stage} failed: {ex.GetType().Name}");
                     }
                 });
             }
@@ -1447,6 +1538,7 @@ public sealed class MtaEngine : IShareProtocol
             var initRes = await c9896.WriteValueAsync(ToBuf(Encoding.UTF8.GetBytes(initPayload)), GattWriteOption.WriteWithResponse);
             if (initRes != GattCommunicationStatus.Success)
                 throw new IOException($"GATT 9896 initial write failed ({initRes})");
+            Trace($"send {sendId} BLE init written; offering {localIp}:{boundPort}");
 
             Emit(new JsonObject { ["event"] = "send", ["id"] = sendId, ["state"] = "asking" });
 
@@ -1466,6 +1558,8 @@ public sealed class MtaEngine : IShareProtocol
                     try
                     {
                         var r = await c9896.WriteValueAsync(ToBuf(offerBytes), GattWriteOption.WriteWithResponse);
+                        if (i == 0 || i == 9 || i == 19 || i == 29)
+                            Trace($"send {sendId} LAN offer retry {i + 1}/30: {r}");
                         if (r != GattCommunicationStatus.Success) break;
                     }
                     catch (Exception) { break; }
@@ -1481,6 +1575,7 @@ public sealed class MtaEngine : IShareProtocol
             {
                 outcome = "failed";
             }
+            Trace($"send {sendId} finished: {outcome}; WSS={wsConnectedTcs.Task.IsCompletedSuccessfully}, download={downloaded}");
 
             if (outcome == "sent")
                 Emit(new JsonObject { ["event"] = "send", ["id"] = sendId, ["state"] = "sent", ["done"] = (double)totalPayloadBytes, ["total"] = (double)totalPayloadBytes });
@@ -1717,6 +1812,9 @@ public sealed class MtaEngine : IShareProtocol
 
     static string? PickLocalIpv4(string? peerHint)
     {
+#if LINUX
+        return LinuxNetwork.LocalAddress(peerHint)?.Address;
+#else
         var candidates = new List<(IPAddress Addr, IPAddress Mask, bool Prefer)>();
         foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
         {
@@ -1751,6 +1849,7 @@ public sealed class MtaEngine : IShareProtocol
             }
         }
         return candidates.OrderByDescending(x => x.Prefer).FirstOrDefault().Addr?.ToString();
+#endif
     }
 
     static async ValueTask<Stream> FastConnectCallback(SocketsHttpConnectionContext ctx, CancellationToken ct)
@@ -1772,16 +1871,35 @@ public sealed class MtaEngine : IShareProtocol
         }
     }
 
-    static async Task ConnectWsWithRetryAsync(ClientWebSocket ws, Uri uri, CancellationToken ct)
+    internal static async Task<ClientWebSocket> ConnectWsWithRetryAsync(Uri uri, CancellationToken ct)
     {
         int[] delays = [150, 350, 700];
         for (int attempt = 0; ; attempt++)
         {
-            try { await ws.ConnectAsync(uri, ct); return; }
-            catch (Exception) when (attempt < delays.Length && !ct.IsCancellationRequested)
+            // ClientWebSocket is terminal after a failed ConnectAsync. A new
+            // instance is required while the phone is starting its LAN server.
+            var ws = new ClientWebSocket();
+            ws.Options.RemoteCertificateValidationCallback = (_, _, _, _) => true;
+            ws.Options.Proxy = null; // The BLE-negotiated LAN endpoint must bypass desktop proxies.
+            try
             {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(4));
+                await ws.ConnectAsync(uri, timeout.Token);
+                return ws;
+            }
+            catch (Exception e) when (attempt < delays.Length && !ct.IsCancellationRequested &&
+                e is WebSocketException or HttpRequestException or IOException or OperationCanceledException)
+            {
+                ws.Dispose();
                 await Task.Delay(delays[attempt], ct);
             }
+            catch (OperationCanceledException e) when (!ct.IsCancellationRequested)
+            {
+                ws.Dispose();
+                throw new TimeoutException("MTA LAN WebSocket connection timed out", e);
+            }
+            catch { ws.Dispose(); throw; }
         }
     }
 
@@ -1849,12 +1967,13 @@ public sealed class MtaEngine : IShareProtocol
             ct.ThrowIfCancellationRequested();
             try
             {
-                File.Move(part, Path.Combine(dir, candidate), overwrite: false);
+                FilePublication.MoveNew(part, Path.Combine(dir, candidate));
                 return candidate;
             }
-            // ERROR_FILE_EXISTS / ERROR_ALREADY_EXISTS. Another transfer can
+            // ERROR_FILE_EXISTS / ERROR_ALREADY_EXISTS or POSIX EEXIST. Another transfer can
             // acquire the name between attempts. Other errors fail this entry.
-            catch (IOException e) when (e.HResult is unchecked((int)0x80070050) or unchecked((int)0x800700B7))
+            catch (IOException e) when (e.HResult is unchecked((int)0x80070050) or unchecked((int)0x800700B7) or 17 ||
+                (!OperatingSystem.IsWindows() && Directory.Exists(Path.Combine(dir, candidate))))
             {
                 candidate = suffix < 10000 ? $"{stem} ({suffix}){ext}" : $"{stem}_{Guid.NewGuid():N}{ext}";
             }

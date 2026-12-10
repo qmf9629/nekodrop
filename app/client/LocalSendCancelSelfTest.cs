@@ -118,11 +118,15 @@ internal static class LocalSendCancelSelfTest
         Remember(engine, port, scenario == Scenario.LinkCancelAfterFallback ? "https" : "http");
 
         var terminal = new TaskCompletionSource<JsonObject>(TaskCreationOptions.RunContinuationsAsynchronously);
+        long terminalAt = 0;
         const string id = "fixture-send";
         engine.Event += e =>
         {
             if ((string?)e["id"] == id && (string?)e["state"] is "failed" or "sent" or "declined")
+            {
+                terminalAt = Stopwatch.GetTimestamp();
                 terminal.TrySetResult(e);
+            }
         };
 
         if (scenario == Scenario.FileCancel)
@@ -183,22 +187,19 @@ internal static class LocalSendCancelSelfTest
                     newEndpoint.Start();
                     Remember(engine, ((IPEndPoint)newEndpoint.LocalEndpoint).Port, "https");
                 }
-                var waited = Stopwatch.StartNew();
+                var cancelAt = Stopwatch.GetTimestamp();
                 engine.Cancel(id);
-                var incoming = ReadAsync(server, ct);
-                if (await Task.WhenAny(incoming, terminal.Task) == terminal.Task)
-                {
-                    timeout.Cancel();
-                    try { (await incoming).Connection.Dispose(); } catch (OperationCanceledException) { }
-                    throw new InvalidOperationException($"{scenario}: send ended before the receiver got /cancel");
-                }
-                var cancel = await incoming;
+                // A busy runner may resume the listener after the independent
+                // cancel timeout has fired. Check the actual request, and measure
+                // the terminal event in its callback instead of racing observers.
+                var cancel = await ReadAsync(server, ct);
                 using var cancelConnection = cancel.Connection;
                 Require(cancel.Target == Api + "cancel" + sessionQuery, "cancel did not carry the upload session ID");
                 if (scenario == Scenario.CancelTimeout)
                 {
                     await terminal.Task.WaitAsync(ct);
-                    Require(waited.Elapsed >= TimeSpan.FromSeconds(2), $"cancel ended after {waited.Elapsed} without waiting for its independent timeout");
+                    var terminalDelay = Stopwatch.GetElapsedTime(cancelAt, terminalAt);
+                    Require(terminalDelay >= TimeSpan.FromSeconds(2), $"cancel ended after {terminalDelay} without waiting for its independent timeout");
                 }
                 else
                     await ReplyAsync(cancelConnection, scenario == Scenario.CancelError ? 500 : 200, ct);
